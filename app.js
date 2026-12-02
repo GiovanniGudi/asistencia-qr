@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const DB_NAME='asistencia-qr-v1';
-let db,scanner,reading=false,busy=false,previousPayload='',previousAt=0,feedbackTimer=0;
+let db,scanner,reading=false,busy=false,feedbackTimer=0,syncRunning=false,syncRetry=null;
 let lastVisibleQR='',lastVisibleAt=0;
 let audioContext=null;
 function unlockAudio(){
@@ -129,6 +129,7 @@ async function record(raw){
   status('Asistencia confirmada en este dispositivo');playConfirmation(true);
   // Las acciones siguientes son visuales; un fallo al actualizar la lista no revierte el guardado.
   void renderToday().catch(e=>console.warn('Lista:',e));
+  void syncPending().catch(e=>console.warn('Sincronización:',e));
  }catch(err){message('❌ NO REGISTRADO\n'+(err?.message||err),'bad');status('No se guardó la asistencia');playConfirmation(false)}
  finally{busy=false}
 }
@@ -197,6 +198,70 @@ function exportExcel(){
   }).catch(err=>status('Error al generar el Excel: '+(err?.message||err)));
  }
 }
+// Sincronización opcional: solo se habilita con un servicio HTTPS autenticado.
+// El servicio debe verificar la sesión y responder JSON con acknowledgedIds tras persistirlos.
+function pendingBatch(limit=20){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('records','readonly'),index=tx.objectStore('records').index('bySync');
+  const items=[],states=['PENDING','LOCAL'],requests=states.map(state=>index.getAll(state,limit));
+  let left=requests.length;
+  for(const request of requests){
+   request.onerror=()=>reject(request.error);
+   request.onsuccess=()=>{
+    items.push(...request.result);
+    if(!--left)resolve(items.sort((a,b)=>a.timestamp-b.timestamp).slice(0,limit));
+   };
+  }
+ });
+}
+function acknowledgeRecords(ids){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('records','readwrite'),store=tx.objectStore('records');
+  for(const id of ids){
+   const request=store.get(id);
+   request.onsuccess=()=>{
+    const row=request.result;
+    if(row&&(row.sync==='PENDING'||row.sync==='LOCAL')){
+     row.sync='SYNCED';row.syncedAt=Date.now();store.put(row);
+    }
+   };
+  }
+  tx.oncomplete=resolve;
+  tx.onerror=()=>reject(tx.error||Error('Error confirmando registros sincronizados'));
+  tx.onabort=()=>reject(tx.error||Error('Transacción de confirmación cancelada'));
+ });
+}
+async function syncPending(){
+ if(syncRunning||!navigator.onLine)return;
+ const settings=(await get('config','sync'))?.value;
+ if(!settings?.enabled||!settings.url)return;
+ const endpoint=new URL(settings.url,location.href);
+ if(endpoint.protocol!=='https:'||endpoint.username||endpoint.password)throw Error('Solo se permite HTTPS autenticado');
+ syncRunning=true;
+ try{
+  for(let n=0;n<20;n++){
+   const pending=await pendingBatch(20);
+   if(!pending.length)break;
+   const response=await fetch(endpoint.href,{
+    method:'POST',mode:'cors',credentials:'include',
+    headers:{'Content-Type':'application/json','Accept':'application/json'},
+    body:JSON.stringify({records:pending})
+   });
+   if(!response.ok)throw Error('Servidor de sincronización: HTTP '+response.status);
+   const payload=await response.json();
+   if(payload?.ok!==true||!Array.isArray(payload.acknowledgedIds))throw Error('Falta confirmación válida del servidor');
+   const valid=new Set(pending.map(x=>x.id));
+   const ids=[...new Set(payload.acknowledgedIds.filter(id=>valid.has(id)))];
+   if(!ids.length)throw Error('El servidor no confirmó ningún registro');
+   await acknowledgeRecords(ids);
+   if(ids.length<pending.length)break;
+  }
+  if(syncRetry){clearTimeout(syncRetry);syncRetry=null}
+ }catch(err){
+  if(!syncRetry)syncRetry=setTimeout(()=>{syncRetry=null;void syncPending().catch(e=>console.warn(e))},60000);
+  throw err;
+ }finally{syncRunning=false}
+}
 function eraseAllRecords(){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('records','readwrite');
@@ -211,10 +276,10 @@ async function clearCurrentRecords(){
  if(!ok)return;
  try{
   // No borrar movimientos pendientes de entrega al servidor.
-  const pending=records.filter(r=>r.sync==='PENDING');
-  if(pending.length){status('No se pueden borrar '+pending.length+' registros pendientes de sincronización. Exporta el respaldo y configura sincronización segura.');return}
+  const pending=records.filter(r=>r.sync==='PENDING'||r.sync==='LOCAL');
+  if(pending.length){status('No se pueden borrar '+pending.length+' registros locales sin confirmar. Consérvalos hasta sincronizar; el Excel puede servir como respaldo adicional.');return}
   await eraseAllRecords();
-  previousPayload='';previousAt=0;lastVisibleQR='';lastVisibleAt=0;
+  lastVisibleQR='';lastVisibleAt=0;
   await renderToday();
   status('Registros eliminados correctamente. Puedes escanear nuevas asistencias.');
   message('✅ Registros borrados. Configuración conservada.','ok');
@@ -231,7 +296,7 @@ async function saveConfiguration(e){
  const chiefName=$('chiefName').value.trim(),chiefNumber=$('chiefNumber').value.trim(),area=$('chiefArea').value.trim();
  if(!chiefName||!chiefNumber||!area){$('configError').textContent='Los tres campos son obligatorios';return}
  const old=(await get('config','device'))?.value||{};
- await save('config',{key:'device',value:{...old,id:old.id||'ANDROID',chiefName,chiefNumber,area}});
+ await save('config',{key:'device',value:{...old,id:old.id||crypto.randomUUID(),chiefName,chiefNumber,area}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
  $('responsibleInfo').textContent='Área: '+area+' · Responsable: '+chiefName+' ('+chiefNumber+')';
  await renderToday();await start();
@@ -263,6 +328,8 @@ async function start(){
   const c=(await get('config','device'))?.value;
   if(!c?.chiefName||!c?.chiefNumber||!c?.area)await showConfiguration();
   else{$('responsibleInfo').textContent='Área: '+c.area+' · Responsable: '+c.chiefName+' ('+c.chiefNumber+')';await start()}
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void renderToday()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){void renderToday();void syncPending().catch(e=>console.warn(e))}});
+  window.addEventListener('online',()=>{void syncPending().catch(e=>console.warn(e))});
+  void syncPending().catch(e=>console.warn(e));
  }catch(e){status('No se pudo abrir el almacenamiento local');message('❌ '+e.message,'bad')}
 })();
