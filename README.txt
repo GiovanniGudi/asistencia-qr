@@ -1,4 +1,4 @@
-ASISTENCIA QR — PWA DE CONTROL DE ACCESOS (VERSIÓN 26)
+ASISTENCIA QR — PWA DE CONTROL DE ACCESOS (VERSIÓN 28)
 
 ARCHIVOS PRINCIPALES
 - index.html: interfaz, cámara, configuración y acciones.
@@ -29,3 +29,6 @@ Publicar en un sitio HTTPS, abrir online por primera vez e instalar desde el men
 Autorizar la cámara; probar con el código QR del empleado y comprobar almacenamiento y descarga.
 El funcionamiento offline necesita haber cacheado la biblioteca html5-qrcode durante la primera conexión.
 No borrar datos del sitio: IndexedDB se perderá. Guardar respaldos XLSX regularmente.
+
+CONTROL DE INTERVALO
+Para cada número de empleado, se exige esperar 20 minutos completos (1,200,000 ms) desde la última asistencia registrada en este dispositivo. Antes de cumplirse ese plazo el nuevo escaneo se rechaza, no se guarda y se indica el tiempo restante. Al cumplirse 20 minutos se registra el siguiente movimiento ENTRADA/SALIDA. El control se aplica mediante el índice IndexedDB byNumberTime; no cambia los registros anteriores.
