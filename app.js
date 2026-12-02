@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const DB_NAME='asistencia-qr-v1';
 let db,scanner,reading=false,busy=false,previousPayload='',previousAt=0,feedbackTimer=0;
-let preparedExcel=null;
+let lastVisibleQR='',lastVisibleAt=0;
 let audioContext=null;
 function unlockAudio(){
  try{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;
@@ -25,49 +25,117 @@ function playConfirmation(ok){
 
 function message(msg,kind=''){const el=$('result');el.className=kind;el.textContent=msg;clearTimeout(feedbackTimer);feedbackTimer=setTimeout(()=>{el.className='';el.textContent='Listo para el siguiente código.'},6500)}
 function status(msg){$('status').textContent=msg}
-function openDB(){return new Promise((resolve,reject)=>{const q=indexedDB.open(DB_NAME,1);q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains('employees'))d.createObjectStore('employees',{keyPath:'token'});if(!d.objectStoreNames.contains('records'))d.createObjectStore('records',{keyPath:'id'});if(!d.objectStoreNames.contains('config'))d.createObjectStore('config',{keyPath:'key'})};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
-function readAll(store){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),r=t.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
-function get(store,key){return new Promise((resolve,reject)=>{const r=db.transaction(store,'readonly').objectStore(store).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
-function save(store,value){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value);t.oncomplete=resolve;t.onerror=()=>reject(t.error)})}
+// Mantener el nombre de la base de datos conserva los registros de instalaciones anteriores.
+const DB_VERSION=2;
+function openDB(){return new Promise((resolve,reject)=>{
+ const q=indexedDB.open(DB_NAME,DB_VERSION);
+ q.onupgradeneeded=()=>{
+  const d=q.result;
+  if(!d.objectStoreNames.contains('employees'))d.createObjectStore('employees',{keyPath:'token'});
+  const records=d.objectStoreNames.contains('records')?q.transaction.objectStore('records'):d.createObjectStore('records',{keyPath:'id'});
+  if(!records.indexNames.contains('byNumberTime'))records.createIndex('byNumberTime',['number','timestamp'],{unique:false});
+  if(!records.indexNames.contains('byTime'))records.createIndex('byTime','timestamp',{unique:false});
+  if(!records.indexNames.contains('bySync'))records.createIndex('bySync','sync',{unique:false});
+  if(!d.objectStoreNames.contains('config'))d.createObjectStore('config',{keyPath:'key'});
+ };
+ q.onsuccess=()=>{q.result.onversionchange=()=>q.result.close();resolve(q.result)};
+ q.onerror=()=>reject(q.error||Error('No se pudo abrir IndexedDB'));
+ q.onblocked=()=>reject(Error('Cierra las otras pestañas de Asistencia QR para actualizar el almacenamiento'));
+})}
+function readAll(store){return new Promise((resolve,reject)=>{
+ const t=db.transaction(store,'readonly'),r=t.objectStore(store).getAll();
+ r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+})}
+function get(store,key){return new Promise((resolve,reject)=>{
+ const r=db.transaction(store,'readonly').objectStore(store).get(key);
+ r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+})}
+function save(store,value){return new Promise((resolve,reject)=>{
+ const t=db.transaction(store,'readwrite');t.objectStore(store).put(value);
+ t.oncomplete=()=>resolve();t.onerror=()=>reject(t.error||Error('No se guardó el registro'));
+ t.onabort=()=>reject(t.error||Error('Se canceló el guardado'));
+})}
+function recordsForToday(){
+ const start=new Date();start.setHours(0,0,0,0);
+ const end=new Date(start);end.setDate(end.getDate()+1);
+ return new Promise((resolve,reject)=>{
+  const t=db.transaction('records','readonly'),index=t.objectStore('records').index('byTime');
+  const r=index.getAll(IDBKeyRange.bound(start.getTime(),end.getTime(),false,true));
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+}
+function lastRecordAndSave(employee,raw,device){
+ // La lectura del último movimiento y el guardado comparten transacción, evitando carreras.
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('records','readwrite'),store=tx.objectStore('records');
+  const range=IDBKeyRange.bound([employee.number,0],[employee.number,Number.MAX_SAFE_INTEGER]);
+  const request=store.index('byNumberTime').openCursor(range,'prev');
+  let row=null,duplicate=false;
+  request.onsuccess=()=>{
+   const prior=request.result?.value||null,now=Date.now();
+   if(prior&&now-Number(prior.timestamp)<8000){duplicate=true;return}
+   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
+   const dt=new Date(now);
+   row={
+    id:crypto.randomUUID(),qrPayload:raw,timestamp:now,iso:dt.toISOString(),
+    localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,
+    administrativeArea:employee.area,role:employee.role,movement,
+    deviceId:device.id||'ANDROID',physicalArea:device.area,
+    chiefName:device.chiefName,chiefNumber:device.chiefNumber,sync:'PENDING'
+   };
+   store.add(row);
+  };
+  tx.oncomplete=()=>resolve(duplicate?{duplicate:true}:{row});
+  tx.onabort=()=>reject(tx.error||Error('No se pudo confirmar el registro'));
+  tx.onerror=()=>reject(tx.error||Error('Error al escribir la asistencia'));
+ });
+}
 function parsePayload(value){
- const raw=String(value||'').trim();if(!raw)throw Error('QR vacío');
- if(raw.startsWith('{')){
-  let d;try{d=JSON.parse(raw)}catch{throw Error('Contenido QR no válido')}
-  const number=String(d.numeroEmpleado??d.numero_empleado??d.numero??d.number??'').trim();
-  const name=String(d.nombreCompleto??d.nombre_completo??d.nombre??d.name??'').trim();
-  const area=String(d.area??'').trim(),role=String(d.puesto??d.role??'').trim();
-  if(!number||!name||!area||!role)throw Error('El QR debe contener número, nombre, área y puesto');
-  if([number,name,area,role].some(x=>x.length>150))throw Error('Los datos del QR son demasiado largos');
-  return {number,name,area,role};
- }
- throw Error('Código leído, pero no contiene número, nombre, área y puesto. Debe ser un QR JSON, no solo un número de barras.');
+ if(typeof value!=='string'||!value.trim())throw Error('QR vacío');
+ let d;
+ try{d=JSON.parse(value.trim())}catch{throw Error('Código QR malformado: se requiere JSON válido')}
+ if(!d||typeof d!=='object'||Array.isArray(d))throw Error('El QR debe contener datos del empleado');
+ const read=(keys,required)=>{
+  for(const key of keys){
+   if(d[key]===undefined||d[key]===null)continue;
+   if(typeof d[key]!=='string'&&typeof d[key]!=='number')throw Error('Campo inválido: '+key);
+   if(typeof d[key]==='number'&&!Number.isSafeInteger(d[key]))throw Error('Número de empleado inválido');
+   const text=String(d[key]).trim();if(text)return text;
+  }
+  if(required)throw Error('Falta el '+required+' del empleado');
+  return '';
+ };
+ const number=read(['numeroEmpleado','numero_empleado','numero','number'],'número de empleado');
+ const name=read(['nombreCompleto','nombre_completo','nombre','name'],'nombre completo');
+ const area=read(['area'],'')||'SIN AREA';
+ const role=read(['puesto','role'],'')||'SIN PUESTO';
+ if([number,name,area,role].some(x=>x.length>150))throw Error('Un campo del QR supera 150 caracteres');
+ if(/[\u0000-\u001f\u007f]/.test(number+name))throw Error('El QR contiene caracteres de control');
+ return {number,name,area,role};
 }
 async function record(raw){
  if(busy)return;
- const now=Date.now();
- if(raw===previousPayload&&now-previousAt<4000)return;
- busy=true;previousPayload=raw;previousAt=now;
+ busy=true;
  try{
   const employee=parsePayload(raw);
-  const records=await readAll('records');
-  const prior=records.filter(r=>String(r.number)===employee.number).sort((a,b)=>b.timestamp-a.timestamp)[0];
-  if(prior&&now-prior.timestamp<8000){message('⚠ YA REGISTRADO\n'+employee.name+'\nEvita pasar el QR nuevamente.','bad');status('Lectura repetida; sin nuevo registro');playConfirmation(false);return}
   const device=(await get('config','device'))?.value;
-  if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Falta configurar el responsable y el área');
-  const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
-  const dt=new Date(now);
-  const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
-  await save('records',row);await renderToday();void prepareExcel();
-  message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
-  status('Guardado en este teléfono');playConfirmation(true);
- }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
+  if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Configura primero el responsable y el área');
+  const {row,duplicate}=await lastRecordAndSave(employee,raw,device);
+  if(duplicate){
+   message('⚠ YA REGISTRADO\n'+employee.name+'\nEvita pasar el QR nuevamente.','bad');
+   status('Lectura repetida; sin nuevo registro');playConfirmation(false);return;
+  }
+  message('✅ REGISTRO CORRECTO\n'+row.name+'\n'+row.number+' · '+row.movement+'\n'+row.localTime,'ok');
+  status('Asistencia confirmada en este dispositivo');playConfirmation(true);
+  // Las acciones siguientes son visuales; un fallo al actualizar la lista no revierte el guardado.
+  void renderToday().catch(e=>console.warn('Lista:',e));
+ }catch(err){message('❌ NO REGISTRADO\n'+(err?.message||err),'bad');status('No se guardó la asistencia');playConfirmation(false)}
  finally{busy=false}
 }
-
 function localDay(timestamp){const d=new Date(timestamp);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function safe(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function renderToday(){
- const day=localDay(Date.now()),records=(await readAll('records')).filter(r=>localDay(r.timestamp)===day).sort((a,b)=>b.timestamp-a.timestamp);
+ const records=(await recordsForToday()).sort((a,b)=>b.timestamp-a.timestamp);
  $('todayList').innerHTML=records.length?records.map(r=>'<div class="entry"><b>'+safe(r.name)+'</b> · '+safe(r.number)+'<br><span>'+safe(r.movement)+' · '+new Date(r.timestamp).toLocaleTimeString('es-MX')+' · ✓ Guardado localmente'+'</span></div>').join(''):'Sin registros todavía';
 }
 function xml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'')}
@@ -107,10 +175,6 @@ function downloadFile(blob,name){
  link.href=url;link.download=name;document.body.appendChild(link);link.click();link.remove();
  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
-async function prepareExcel(){
- try{preparedExcel=await createExcel();return true}
- catch(err){preparedExcel=null;status('Error preparando Excel: '+err.message);return false}
-}
 async function saveReportToFolder(dir){
  const latest=await createExcel();
  const folder=await dir.getDirectoryHandle('Reportes de Accesos de Areas',{create:true});
@@ -119,34 +183,19 @@ async function saveReportToFolder(dir){
  await writable.write(latest.blob);await writable.close();
  status('Archivo guardado en Reportes de Accesos de Areas: '+latest.name);
 }
-function exportExcel(share){
- // El diálogo del sistema necesita activación directa del toque.
- if(!preparedExcel){status('Preparando Excel. Pulsa de nuevo.');void prepareExcel();return}
- const {blob,name,count}=preparedExcel;
- if(!share){
-  if(typeof window.showDirectoryPicker==='function'){
-   // El selector debe abrirse durante el gesto del usuario.
-   window.showDirectoryPicker({mode:'readwrite'}).then(dir=>saveReportToFolder(dir)).catch(err=>{
-    if(err?.name==='AbortError')status('Guardado cancelado. Los registros permanecen en el teléfono.');
-    else status('No se pudo crear la carpeta: '+err.message+'. Usa la descarga normal si el navegador no permite carpetas.');
-   });
-   return;
-  }
-  try{
-   // Android Chrome normalmente no permite crear subcarpetas desde una PWA.
-   // Conservar el Excel normal, sin afirmar que se creó una carpeta.
-   downloadFile(blob,name);
-   status('Archivo descargado: '+name+'. Android no permite crear la carpeta automáticamente desde este navegador. Muévelo a Reportes de Accesos de Areas en Archivos.');
-  }catch(e){status('Error de descarga: '+e.message)}return;
- }
- const file=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
- if(!navigator.share||!navigator.canShare?.({files:[file]})){status('Android no permite adjuntar archivos desde esta página. No se abrió WhatsApp sin el Excel.');return}
- try{
-  Promise.resolve(navigator.share({files:[file]})).then(()=>status('Compartir completado. '+count+' registros conservados.')).catch(err=>{
-   if(err?.name==='AbortError')status('Compartir cancelado; datos conservados.');
-   else status('Android bloqueó el archivo adjunto ('+(err?.message||err)+'). No se abrirá WhatsApp sin el Excel.');
+function exportExcel(){
+ // Abrir el selector inmediatamente mientras existe activación del usuario.
+ if(typeof window.showDirectoryPicker==='function'){
+  window.showDirectoryPicker({mode:'readwrite'}).then(dir=>saveReportToFolder(dir)).catch(err=>{
+   if(err?.name==='AbortError')status('Guardado cancelado; registros conservados.');
+   else status('No se pudo guardar en la carpeta: '+(err?.message||err));
   });
- }catch(err){status('Android no permitió adjuntar el Excel: '+(err?.message||err))}
+ }else{
+  status('Generando reporte Excel…');
+  createExcel().then(({blob,name})=>{
+   downloadFile(blob,name);status('Descarga solicitada: '+name+'. Conserva el archivo como respaldo.');
+  }).catch(err=>status('Error al generar el Excel: '+(err?.message||err)));
+ }
 }
 function eraseAllRecords(){
  return new Promise((resolve,reject)=>{
@@ -161,9 +210,12 @@ async function clearCurrentRecords(){
  const ok=window.confirm('¿Borrar los '+records.length+' registros de asistencia guardados en este dispositivo? Esta acción es irreversible. Primero exporta el Excel si deseas un respaldo. La configuración del jefe y el área se conservará.');
  if(!ok)return;
  try{
+  // No borrar movimientos pendientes de entrega al servidor.
+  const pending=records.filter(r=>r.sync==='PENDING');
+  if(pending.length){status('No se pueden borrar '+pending.length+' registros pendientes de sincronización. Exporta el respaldo y configura sincronización segura.');return}
   await eraseAllRecords();
-  previousPayload='';previousAt=0;preparedExcel=null;
-  await renderToday();await prepareExcel();
+  previousPayload='';previousAt=0;lastVisibleQR='';lastVisibleAt=0;
+  await renderToday();
   status('Registros eliminados correctamente. Puedes escanear nuevas asistencias.');
   message('✅ Registros borrados. Configuración conservada.','ok');
  }catch(err){status('No se pudieron borrar los registros: '+(err?.message||err))}
@@ -182,7 +234,7 @@ async function saveConfiguration(e){
  await save('config',{key:'device',value:{...old,id:old.id||'ANDROID',chiefName,chiefNumber,area}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
  $('responsibleInfo').textContent='Área: '+area+' · Responsable: '+chiefName+' ('+chiefNumber+')';
- await renderToday();await prepareExcel();await start();
+ await renderToday();await start();
 }
 async function stopCamera(){if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e)}reading=false}}
 async function start(){
@@ -190,7 +242,7 @@ async function start(){
  if(!window.Html5Qrcode){status('Error: no cargó el lector de cámara. Se requiere internet para la primera instalación.');message('❌ LECTOR NO DISPONIBLE','bad');$('retry').hidden=false;return}
  try{
   scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
-  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},value=>{if(!busy){status('Código detectado · validando datos…');void record(value)}},()=>{});
+  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},value=>{const now=Date.now();if(value===lastVisibleQR&&now-lastVisibleAt<1700){lastVisibleAt=now;return}lastVisibleQR=value;lastVisibleAt=now;if(!busy){status('Código detectado · validando datos…');void record(value)}},()=>{});
   reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=true;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
 }
@@ -205,9 +257,9 @@ async function start(){
   $('configForm').addEventListener('submit',e=>{void saveConfiguration(e)});
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
-  $('downloadXlsx').onclick=()=>{void exportExcel(false)};
+  $('downloadXlsx').onclick=()=>{exportExcel()};
 
-  await renderToday();await prepareExcel();
+  await renderToday();
   const c=(await get('config','device'))?.value;
   if(!c?.chiefName||!c?.chiefNumber||!c?.area)await showConfiguration();
   else{$('responsibleInfo').textContent='Área: '+c.area+' · Responsable: '+c.chiefName+' ('+c.chiefNumber+')';await start()}
