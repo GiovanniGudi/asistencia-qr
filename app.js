@@ -290,16 +290,24 @@ async function showConfiguration(){
  $('scanPanel').hidden=true;$('configPanel').hidden=false;
  const c=(await get('config','device'))?.value||{};
  $('chiefName').value=c.chiefName||'';$('chiefNumber').value=c.chiefNumber||'';$('chiefArea').value=c.area||'';
+ const sync=(await get('config','sync'))?.value||{};
+ $('syncURL').value=sync.url||'';$('syncEnabled').checked=!!sync.enabled;
 }
 async function saveConfiguration(e){
  e.preventDefault();
  const chiefName=$('chiefName').value.trim(),chiefNumber=$('chiefNumber').value.trim(),area=$('chiefArea').value.trim();
  if(!chiefName||!chiefNumber||!area){$('configError').textContent='Los tres campos son obligatorios';return}
  const old=(await get('config','device'))?.value||{};
+ const syncURL=$('syncURL').value.trim(),syncEnabled=$('syncEnabled').checked;
+ if(syncEnabled){
+  try{const url=new URL(syncURL);if(url.protocol!=='https:'||url.username||url.password)throw Error('HTTPS requerido')}
+  catch{ $('configError').textContent='La sincronización requiere una URL HTTPS válida de un servidor autenticado';return }
+ }
  await save('config',{key:'device',value:{...old,id:old.id||crypto.randomUUID(),chiefName,chiefNumber,area}});
+ await save('config',{key:'sync',value:{url:syncURL,enabled:syncEnabled}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
  $('responsibleInfo').textContent='Área: '+area+' · Responsable: '+chiefName+' ('+chiefNumber+')';
- await renderToday();await start();
+ await renderToday();await start();void syncPending().catch(err=>console.warn('Sincronización:',err));
 }
 async function stopCamera(){if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e)}reading=false}}
 async function start(){
