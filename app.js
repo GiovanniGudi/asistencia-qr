@@ -27,6 +27,7 @@ function message(msg,kind=''){const el=$('result');el.className=kind;el.textCont
 function status(msg){$('status').textContent=msg}
 // Mantener el nombre de la base de datos conserva los registros de instalaciones anteriores.
 const DB_VERSION=2;
+const MIN_INTERVAL_MS=20*60*1000; // 20 minutos entre registros del mismo empleado
 function openDB(){return new Promise((resolve,reject)=>{
  const q=indexedDB.open(DB_NAME,DB_VERSION);
  q.onupgradeneeded=()=>{
@@ -70,10 +71,10 @@ function lastRecordAndSave(employee,raw,device){
   const tx=db.transaction('records','readwrite'),store=tx.objectStore('records');
   const range=IDBKeyRange.bound([employee.number,0],[employee.number,Number.MAX_SAFE_INTEGER]);
   const request=store.index('byNumberTime').openCursor(range,'prev');
-  let row=null,duplicate=false;
+  let row=null,duplicate=false,remainingMs=0;
   request.onsuccess=()=>{
    const prior=request.result?.value||null,now=Date.now();
-   if(prior&&now-Number(prior.timestamp)<8000){duplicate=true;return}
+   if(prior&&now-Number(prior.timestamp)<MIN_INTERVAL_MS){duplicate=true;remainingMs=MIN_INTERVAL_MS-(now-Number(prior.timestamp));return}
    const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
    const dt=new Date(now);
    row={
@@ -85,7 +86,7 @@ function lastRecordAndSave(employee,raw,device){
    };
    store.add(row);
   };
-  tx.oncomplete=()=>resolve(duplicate?{duplicate:true}:{row});
+  tx.oncomplete=()=>resolve(duplicate?{duplicate:true,remainingMs}:{row});
   tx.onabort=()=>reject(tx.error||Error('No se pudo confirmar el registro'));
   tx.onerror=()=>reject(tx.error||Error('Error al escribir la asistencia'));
  });
@@ -120,10 +121,11 @@ async function record(raw){
   const employee=parsePayload(raw);
   const device=(await get('config','device'))?.value;
   if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Configura primero el responsable y el área');
-  const {row,duplicate}=await lastRecordAndSave(employee,raw,device);
+  const {row,duplicate,remainingMs}=await lastRecordAndSave(employee,raw,device);
   if(duplicate){
-   message('⚠ YA REGISTRADO\n'+employee.name+'\nEvita pasar el QR nuevamente.','bad');
-   status('Lectura repetida; sin nuevo registro');playConfirmation(false);return;
+   const minutes=Math.ceil(remainingMs/60000);
+   message('⚠ YA REGISTRADO\n'+employee.name+'\nEspera '+minutes+' minuto'+(minutes===1?'':'s')+' para registrar otro movimiento.','bad');
+   status('Registro rechazado: intervalo mínimo de 20 minutos');playConfirmation(false);return;
   }
   message('✅ REGISTRO CORRECTO\n'+row.name+'\n'+row.number+' · '+row.movement+'\n'+row.localTime,'ok');
   status('Asistencia confirmada en este dispositivo');playConfirmation(true);
