@@ -1,39 +1,46 @@
-/** Apps Script - vincular a la hoja Reporteo. Desplegar como Web App. */
-const SPREADSHEET_ID='1YLsje8Cw5apYCW7cADihdkJAePq1OkYTQIIQocmNwGA';
-const SHEET_NAME='Hoja 1';
-function sheet_(){return SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_NAME)}
-function doPost(e){
-  // El navegador envía text/plain (simple request), no JSON con cabeceras CORS.
-  const lock=LockService.getScriptLock();lock.waitLock(25000);
-  try{
-    const data=JSON.parse(e.postData.contents),items=Array.isArray(data.records)?data.records:[];
-    if(items.length<1||items.length>20)throw Error('Lote inválido');
-    const sh=sheet_(),last=sh.getLastRow(),ids=new Set(last>1?sh.getRange(2,1,last-1,1).getDisplayValues().flat():[]);
-    const rows=[];
-    for(const r of items){
-      if(!/^[0-9a-f-]{36}$/i.test(String(r.id||'')))continue;
-      if(ids.has(r.id))continue;ids.add(r.id);
-      const safe=v=>String(v??'').slice(0,180).replace(/^([=+@\-])/,"'$1");
-      const dt=new Date(Number(r.timestamp));
-      if(isNaN(dt.getTime()))continue;
-      const zone='America/Mexico_City';
-      rows.push([r.id,safe(r.number),safe(r.name),safe(r.administrativeArea),safe(r.role),
-        Utilities.formatDate(dt,zone,'yyyy-MM-dd'),Utilities.formatDate(dt,zone,'HH:mm:ss'),
-        safe(r.movement),safe(r.deviceId),safe(r.physicalArea),
-        Utilities.formatDate(new Date(),zone,'yyyy-MM-dd HH:mm:ss')]);
-    }
-    if(rows.length)sh.getRange(sh.getLastRow()+1,1,rows.length,11).setValues(rows);
-    SpreadsheetApp.flush();
-    return ContentService.createTextOutput('ok');
-  }finally{lock.releaseLock()}
+/**
+ * Ejemplo de receptor Apps Script. No implementar como Web App pública.
+ * Google Apps Script no es compatible con la respuesta CORS autenticada que
+ * requiere la PWA. Usar un proxy/API HTTPS con sesión autenticada delante.
+ * Configurar SPREADSHEET_ID en Script Properties; nunca en el repositorio.
+ * Exigir autenticación y autorizar cada dispositivo en el proxy.
+ */
+function sheet_(){
+ const id=PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+ const name=PropertiesService.getScriptProperties().getProperty('SHEET_NAME')||'Hoja 1';
+ if(!id)throw Error('Falta configurar SPREADSHEET_ID');
+ const sh=SpreadsheetApp.openById(id).getSheetByName(name);
+ if(!sh)throw Error('No existe la hoja de destino');
+ return sh;
 }
-function doGet(e){
-  // Consulta SOLO IDs de registro. JSONP evita CORS en respuestas Apps Script.
-  const callback=String(e.parameter.callback||'');
-  if(!/^qrAck_[a-zA-Z0-9_]{1,48}$/.test(callback))return ContentService.createTextOutput('invalid callback');
-  const ids=String(e.parameter.ids||'').split(',').filter(s=>/^[0-9a-f-]{36}$/i.test(s)).slice(0,20);
-  const sh=sheet_(),last=sh.getLastRow(),found=new Set();
-  if(last>1){const stored=new Set(sh.getRange(2,1,last-1,1).getDisplayValues().flat());ids.forEach(id=>{if(stored.has(id))found.add(id)})}
-  const payload=JSON.stringify({ok:true,ids:[...found]});
-  return ContentService.createTextOutput(callback+'('+payload+');').setMimeType(ContentService.MimeType.JAVASCRIPT);
+// Debe invocarse solo desde infraestructura autenticada; la función expuesta
+// por Apps Script permanece deshabilitada deliberadamente para impedir envíos anónimos.
+function doPost(){return ContentService.createTextOutput(JSON.stringify({ok:false,error:'AUTH_REQUIRED'})).setMimeType(ContentService.MimeType.JSON)}
+function doGet(){return ContentService.createTextOutput(JSON.stringify({ok:false,error:'AUTH_REQUIRED'})).setMimeType(ContentService.MimeType.JSON)}
+// El intermediario seguro puede llamar a esta función después de autenticar.
+function guardarConfirmados_(records){
+ if(!Array.isArray(records)||records.length<1||records.length>20)throw Error('Lote inválido');
+ const lock=LockService.getScriptLock();lock.waitLock(25000);
+ try{
+  const sh=sheet_(),last=sh.getLastRow();
+  const known=new Set(last>1?sh.getRange(2,1,last-1,1).getDisplayValues().flat():[]);
+  const ack=[],rows=[];
+  const safe=v=>{const s=String(v??'').slice(0,180);return /^[=+@\-]/.test(s)?"'"+s:s};
+  for(const r of records){
+   const id=String(r.id||'');
+   if(!/^[0-9a-f-]{36}$/i.test(id)||!Number.isFinite(Number(r.timestamp)))continue;
+   if(!known.has(id)){
+    const date=new Date(Number(r.timestamp)),tz='America/Mexico_City';
+    rows.push([id,safe(r.number),safe(r.name),safe(r.administrativeArea),safe(r.role),
+     Utilities.formatDate(date,tz,'yyyy-MM-dd'),Utilities.formatDate(date,tz,'HH:mm:ss'),
+     safe(r.movement),safe(r.deviceId),safe(r.physicalArea),
+     safe(r.chiefName),safe(r.chiefNumber)]);
+    known.add(id);
+   }
+   ack.push(id);
+  }
+  if(rows.length)sh.getRange(sh.getLastRow()+1,1,rows.length,12).setValues(rows);
+  SpreadsheetApp.flush();
+  return {ok:true,acknowledgedIds:ack};
+ }finally{lock.releaseLock()}
 }
