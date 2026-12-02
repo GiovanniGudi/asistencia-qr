@@ -1,5 +1,5 @@
-const CACHE='asistencia-qr-shell-v28';
-const ASSETS=['./','./index.html','./app.js?v=28','./manifest.webmanifest','./icon.svg','./logo-ag.svg','https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js'];
+const CACHE='asistencia-qr-shell-v29';
+const ASSETS=['./','./index.html','./app.js?v=29','./manifest.webmanifest','./icon.svg','./logo-ag.svg','https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(async cache=>{await cache.addAll(ASSETS.slice(0,6));try{await cache.add(new Request(ASSETS[5],{mode:'no-cors'}))}catch(e){}}));self.skipWaiting()});
 self.addEventListener('activate',event=>{event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim()});
 self.addEventListener('fetch',event=>{if(event.request.method!=='GET')return;event.respondWith(fetch(event.request).then(response=>{if(response.ok||response.type==='opaque'){const copy=response.clone();caches.open(CACHE).then(c=>c.put(event.request,copy)).catch(()=>{})}return response}).catch(async()=>{const cached=await caches.match(event.request,{ignoreSearch:true});return cached||(event.request.mode==='navigate'?caches.match('./index.html'):undefined)}))});
