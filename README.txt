@@ -1,39 +1,31 @@
-ASISTENCIA QR ANDROID — FASE 1 (PROTOTIPO LOCAL)
+ASISTENCIA QR — PWA DE CONTROL DE ACCESOS (VERSIÓN 26)
 
-ALCANCE IMPLEMENTADO
-- Alta local de empleados y tokens aleatorios únicos.
-- Cámara QR usando BarcodeDetector si el navegador Android lo soporta.
-- Captura manual del token para probar sin cámara.
-- Registros con hora, empleado, tablet y área de tablet en IndexedDB.
-- Prevención básica de lecturas repetidas (<60 s).
-- Exportación CSV para respaldo.
-- Shell PWA almacenado para arranque offline después de la primera carga.
+ARCHIVOS PRINCIPALES
+- index.html: interfaz, cámara, configuración y acciones.
+- app.js: compatibilidad EmpleadosQR, almacenamiento IndexedDB, sonidos, XLSX y sincronización opcional.
+- sw.js: caché de recursos para funcionamiento sin conexión tras carga inicial.
+- manifest.webmanifest: instalación PWA en Android y computadoras.
+- apps-script/Code.gs y SINCRONIZACION.md: ejemplo y contrato de integración segura; sincronización deshabilitada por defecto.
 
-NO IMPLEMENTADO TODAVÍA
-- Subida automática a Google Sheets / Apps Script.
-- Seguridad de administración, autorización de tablets y autenticación.
-- Reglas completas para jornadas, múltiples áreas y cambios de área.
-- Bloqueo por identidad real (una foto de QR puede copiarse).
-- Protección contra modificación del reloj del equipo.
-- Generación gráfica del QR en la interfaz.
+FORMATO DE CÓDIGO QR
+{"numeroEmpleado":"00712","nombreCompleto":"AARON SEGUNDO MARCELINO","area":"SIN AREA","puesto":"SIN PUESTO"}
+Solo son obligatorios numeroEmpleado y nombreCompleto; area y puesto vacíos se convierten a SIN AREA y SIN PUESTO.
+También se admiten las claves anteriores numero_empleado, numero, number, nombre_completo, nombre, name y role.
+
+ALMACENAMIENTO
+La base de datos mantiene su nombre asistencia-qr-v1 y evoluciona a versión 2 para incorporar índices.
+No se borra el historial existente. Cada asistencia conserva qrPayload original, empleado, hora, movimiento, dispositivo, área, responsable y estado PENDING.
+Se confirma éxito solamente al completar la transacción IndexedDB.
+Las asistencias sin confirmar (PENDING o LOCAL históricas) no se eliminan mediante el botón Borrar registros actuales.
+
+SINCRONIZACIÓN
+Opcional y apagada. Solo habilitar en Configuración con una URL HTTPS de API autenticada.
+El servicio debe aceptar lotes JSON y devolver {"ok":true,"acknowledgedIds":["UUID"]} únicamente después de guardar los datos; debe deduplicar por UUID.
+La PWA usa cookies de sesión y CORS; no almacena usuarios/contraseñas ni tokens en el repositorio.
+El ejemplo Apps Script no es un servidor de autenticación. Consulta SINCRONIZACION.md antes de habilitar.
 
 INSTALACIÓN
-1. Descomprime los archivos sin cambiar su estructura.
-2. Sube la carpeta a un hosting HTTPS de archivos estáticos, por ejemplo GitHub Pages.
-   No abras index.html con file://: el Service Worker necesita HTTPS/localhost.
-3. En Chrome Android abre la URL pública HTTPS, concede permiso a cámara y usa
-   el menú > Añadir a pantalla principal / Instalar.
-4. En Equipo define TAB-001 y el área física.
-5. En Empleados agrega un empleado, copia el token, y para probar pega el token en Lector.
-6. Para prueba física crea un QR de texto que contenga exactamente ese token.
-   No subas credenciales reales a generadores de QR de terceros sin revisarlo.
-7. Abre la PWA una primera vez con internet, verifica que funcione y prueba modo avión.
-8. Exporta el CSV antes de borrar almacenamiento o desinstalar la app.
-
-NOTAS
-- BarcodeDetector depende de soporte de navegador. Si no está disponible, se
-  incorporará un decodificador QR empaquetado localmente en la siguiente etapa.
-- Instalar una PWA no garantiza preservación absoluta de datos; usar backups.
-- La alternancia Entrada/Salida es provisional y NO sirve para producción ni
-  movimientos entre áreas sin definir reglas laborales.
-- La fase 2 agregará sincronización confirmada y deduplicada hacia Sheets.
+Publicar en un sitio HTTPS, abrir online por primera vez e instalar desde el menú de Chrome Android.
+Autorizar la cámara; probar con el código QR del empleado y comprobar almacenamiento y descarga.
+El funcionamiento offline necesita haber cacheado la biblioteca html5-qrcode durante la primera conexión.
+No borrar datos del sitio: IndexedDB se perderá. Guardar respaldos XLSX regularmente.
