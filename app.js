@@ -200,19 +200,21 @@ function exportExcel(share){
   }catch(e){status('Error de descarga: '+e.message)}return;
  }
  const target=whatsAppTarget;
- if(!target){status('Configura primero el número destinatario en Configuración.');return;}
+ const note=$('shareStatus');
+ if(!target){note.textContent='Configura el número receptor antes de enviar.';void showConfiguration();return;}
+ note.textContent='Destinatario: +'+target+'. Selecciónalo en WhatsApp.';
  const xlsx=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
  const csv=new File([preparedExcel.csvBlob],name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
  const supported=file=>{try{return typeof navigator.share==='function'&&navigator.canShare?.({files:[file]});}catch(e){return false;}};
  const file=supported(xlsx)?xlsx:supported(csv)?csv:null;
- if(!file){status('Este navegador no admite compartir archivos. Guarda el Excel y adjúntalo manualmente en WhatsApp al +'+target+'.');return;}
+ if(!file){downloadFile(blob,name);note.textContent='El navegador no admite adjuntos. Excel descargado: '+name+'. En WhatsApp, adjunta el archivo desde Documentos al +'+target+'.';return;}
  const format=file===xlsx?'Excel XLSX':'CSV compatible con Excel';
  try{
-  navigator.share({files:[file]}).then(()=>status('Archivo '+format+' entregado al menú de compartir; verifica el envío en WhatsApp.')).catch(err=>{
+  navigator.share({files:[file]}).then(()=>{note.textContent='Archivo '+format+' entregado al menú de compartir. Verifica el envío al +'+target+'.';}).catch(err=>{
    if(err?.name==='AbortError')status('Envío cancelado. Registros conservados.');
-   else status('No se pudo compartir el archivo. Guarda el Excel y adjúntalo manualmente en WhatsApp al +'+target+'.');
+   else {note.textContent='No se pudo compartir el archivo: '+(err?.message||err)+'. Guarda el Excel y adjúntalo manualmente.';}
   });
- }catch(err){status('No se pudo compartir el archivo. Usa Guardar reporte Excel.');}
+ }catch(err){note.textContent='No se pudo compartir el archivo: '+(err?.message||err)+'. Usa Guardar reporte Excel.';}
 }
 let whatsAppTarget='';
 function normalizeWhatsApp(value){
@@ -261,6 +263,7 @@ async function saveConfiguration(e){
  if(rawTarget&&!target){$('configError').textContent='Número de WhatsApp inválido. Usa 10 dígitos en México o el código de país.';return;}
  try{localStorage.setItem('comedorWhatsAppTarget',target);}catch(e){$('configError').textContent='No se pudo guardar el número de WhatsApp.';return;}
  whatsAppTarget=target;
+ $('shareStatus').textContent=target?'Destinatario configurado: +'+target:'Configura el número receptor.';
  const old=(await get('config','device'))?.value||{};
  await save('config',{key:'device',value:{...old,id:old.id||'ANDROID',chiefName,chiefNumber,area}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
@@ -291,6 +294,7 @@ async function start(){
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
   initWhatsAppTarget();
+  $('shareStatus').textContent=whatsAppTarget?'Destinatario configurado: +'+whatsAppTarget:'Configura el número receptor.';
   $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
 
   await renderToday();await prepareExcel();
