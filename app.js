@@ -198,14 +198,40 @@ function exportExcel(share){
   }catch(e){status('Error de descarga: '+e.message)}return;
  }
  const file=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
- if(!navigator.share||!navigator.canShare?.({files:[file]})){try{downloadFile(blob,name);status('Excel descargado. Abre WhatsApp, elige el contacto y adjunta el archivo desde Documentos.');}catch(e){status('No se pudo compartir ni descargar el Excel: '+e.message);}return}
+ const target=getWhatsAppTarget();
+ if(!target)return;
+ const link=$('openWhatsApp');
+ link.href='https://wa.me/'+target+'?text='+encodeURIComponent('Buen día, envío el reporte de comedor.');
+ link.hidden=true;
+ const fallback=(openNow)=>{
+  try{downloadFile(blob,name);link.hidden=false;
+   status('Excel descargado. Abre el chat y adjunta el archivo '+name+' desde Documentos.');
+   if(openNow)window.open(link.href,'_blank','noopener');
+  }catch(e){status('No se pudo descargar el reporte: '+e.message);}
+ };
  try{
-  Promise.resolve(navigator.share({files:[file]})).then(()=>status('Reporte entregado al sistema de compartir. '+count+' registros conservados.')).catch(err=>{
+  if(!navigator.share||!navigator.canShare?.({files:[file]})){fallback(true);return;}
+  navigator.share({files:[file]}).then(()=>status('Reporte entregado al sistema de compartir. '+count+' registros conservados.')).catch(err=>{
    if(err?.name==='AbortError')status('Compartir cancelado; datos conservados.');
-   else {try{downloadFile(blob,name);status('No se pudo compartir directamente. Excel descargado; adjúntalo en WhatsApp desde Documentos.');}catch(e){status('No se pudo compartir el Excel: '+(err?.message||err));}}
+   else fallback(false);
   });
- }catch(err){status('Android no permitió adjuntar el Excel: '+(err?.message||err))}
+ }catch(err){fallback(true);}
 }
+function getWhatsAppTarget(){
+ const el=$('whatsNumber');let number=el.value.replace(/\D/g,'');
+ if(number.length===10)number='52'+number;
+ if(!/^\d{11,15}$/.test(number)){status('Captura el número de WhatsApp con código de país.');el.focus();return null;}
+ try{localStorage.setItem('comedorWhatsAppTarget',number)}catch(e){}
+ return number;
+}
+function initWhatsAppTarget(){
+ const el=$('whatsNumber');
+ const supplied=new URLSearchParams(location.hash.slice(1)).get('whatsapp');
+ try{el.value=supplied||localStorage.getItem('comedorWhatsAppTarget')||'';}catch(e){el.value=supplied||'';}
+ if(supplied&&/^\d{11,15}$/.test(supplied)){try{localStorage.setItem('comedorWhatsAppTarget',supplied);}catch(e){}}
+ el.addEventListener('change',()=>{getWhatsAppTarget();$('openWhatsApp').hidden=true;});
+}
+
 function eraseAllRecords(){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('records','readwrite');
@@ -265,6 +291,7 @@ async function start(){
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
+  initWhatsAppTarget();
   $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
 
   await renderToday();await prepareExcel();
