@@ -234,6 +234,34 @@ function initWhatsAppTarget(){
  if(supplied){try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}}
 }
 
+// Eliminar exclusivamente reportes exportados en la carpeta dedicada.
+const REPORT_FOLDER='Reportes de Accesos de Areas';
+const REPORT_FILE=/^Asistencias_[a-zA-Z0-9_-]{1,50}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?: \(\d+\))?\.(xlsx|csv)$/i;
+async function deleteLocalReports(){
+ const note=$('reportDeleteStatus');
+ if(typeof window.showDirectoryPicker!=='function'){
+  note.textContent='Este navegador no permite borrar archivos del teléfono. Abre Archivos > Descargas o Reportes de Accesos de Areas y selecciona únicamente los reportes Asistencias_ (.xlsx o .csv). No borres los datos de la aplicación.';
+  return;
+ }
+ let removed=0,failed=0;
+ try{
+  const dir=await window.showDirectoryPicker({mode:'readwrite'});
+  const folder=dir.name===REPORT_FOLDER?dir:await dir.getDirectoryHandle(REPORT_FOLDER,{create:false});
+  const names=[];
+  for await(const [name,handle] of folder.entries()){
+   if(handle.kind==='file'&&REPORT_FILE.test(name))names.push(name);
+  }
+  if(!names.length){note.textContent='No se encontraron reportes de asistencia en la carpeta seleccionada.';return;}
+  if(!window.confirm('¿Eliminar exclusivamente estos '+names.length+' archivos de '+REPORT_FOLDER+'?\n\n'+names.join('\n')+'\n\nSe conservarán todas las checadas, la configuración y los demás archivos.')){note.textContent='Eliminación cancelada. No se borró ningún reporte.';return;}
+  for(const name of names){
+   try{await folder.removeEntry(name,{recursive:false});removed++;}catch(e){failed++;}
+  }
+  note.textContent='Reportes eliminados: '+removed+'.'+(failed?' No eliminados: '+failed+'.':'')+' Checadas y configuración conservadas.';
+ }catch(err){
+  note.textContent=err?.name==='AbortError'?'Eliminación cancelada.':('No se pudo acceder a la carpeta de reportes: '+(err?.message||err)+'. Selecciona '+REPORT_FOLDER+' o elimínalos desde Archivos.');
+ }
+}
+
 function eraseAllRecords(){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('records','readwrite');
@@ -297,6 +325,7 @@ async function start(){
   $('configForm').addEventListener('submit',e=>{void saveConfiguration(e)});
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
+  $('deleteLocalReports').onclick=()=>{void deleteLocalReports()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
   $('downloadShareReport').onclick=()=>{if(busy||!preparedExcel){$('shareStatus').textContent='Espera a que el reporte esté listo.';return;}downloadFile(preparedExcel.blob,preparedExcel.name);$('shareStatus').textContent='Excel descargado: '+preparedExcel.name+'. Abre Archivos > Descargas, mantén pulsado el reporte y selecciona Compartir > WhatsApp.';};
   initWhatsAppTarget();
