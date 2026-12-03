@@ -29,7 +29,18 @@ function playConfirmation(ok){
  }catch(e){console.warn('Sonido no reproducido',e)}
 }
 
-function message(msg,kind=''){const el=$('result');el.className=kind;el.textContent=msg;clearTimeout(feedbackTimer);feedbackTimer=setTimeout(()=>{el.className='';el.textContent='Listo para el siguiente código.'},6500)}
+let successTimer;
+function hideScanSuccess(){
+ clearTimeout(successTimer);
+ $('scanSuccess')?.classList.remove('show');
+}
+function showScanSuccess(){
+ hideScanSuccess();
+ const el=$('scanSuccess');if(!el)return;
+ el.classList.add('show');
+ successTimer=setTimeout(()=>el.classList.remove('show'),1200);
+}
+function message(msg,kind=''){if(kind==='bad')hideScanSuccess();const el=$('result');el.className=kind;el.textContent=msg;clearTimeout(feedbackTimer);feedbackTimer=setTimeout(()=>{el.className='';el.textContent='Listo para el siguiente código.'},6500)}
 function status(msg){$('status').textContent=msg}
 function openDB(){return new Promise((resolve,reject)=>{const q=indexedDB.open(DB_NAME,1);q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains('employees'))d.createObjectStore('employees',{keyPath:'token'});if(!d.objectStoreNames.contains('records'))d.createObjectStore('records',{keyPath:'id'});if(!d.objectStoreNames.contains('config'))d.createObjectStore('config',{keyPath:'key'})};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
 function readAll(store){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),r=t.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
@@ -65,7 +76,7 @@ async function record(raw){
   const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
   await save('records',row);await renderToday();void prepareExcel();
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
-  status('Guardado en este teléfono');playConfirmation(true);
+  status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
  }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
  finally{busy=false}
 }
