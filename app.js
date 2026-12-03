@@ -12,11 +12,13 @@ function unlockAudio(){
 function playConfirmation(ok){
  try{
   if(!audioContext||audioContext.state!=='running')return;
-  const notes=ok?[[880,0,.10],[1175,.12,.13]]:[[280,0,.16],[210,.18,.18]];
+  const notes=ok?[[1047,0,.16],[1568,.19,.30]]:[[330,0,.25],[220,.30,.38]];
+  const base=audioContext.currentTime+.015;
   for(const [hz,delay,duration] of notes){
-   const oscillator=audioContext.createOscillator(),gain=audioContext.createGain(),at=audioContext.currentTime+delay;
-   oscillator.type='sine';oscillator.frequency.setValueAtTime(hz,at);
-   gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(.14,at+.012);
+   const oscillator=audioContext.createOscillator(),gain=audioContext.createGain(),at=base+delay;
+   oscillator.type=ok?'sine':'triangle';oscillator.frequency.setValueAtTime(hz,at);
+   gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(.65,at+.018);
+   gain.gain.setValueAtTime(.65,at+duration-.045);
    gain.gain.exponentialRampToValueAtTime(.0001,at+duration);
    oscillator.connect(gain);gain.connect(audioContext.destination);oscillator.start(at);oscillator.stop(at+duration+.02);
   }
@@ -200,6 +202,7 @@ async function start(){
   if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
   document.addEventListener('pointerdown',unlockAudio,{passive:true});
   document.addEventListener('keydown',unlockAudio);
+  $('enableSound').onclick=async()=>{unlockAudio();try{if(audioContext?.state!=='running')await audioContext?.resume();if(audioContext?.state==='running'){playConfirmation(true);$('enableSound').textContent='Probar sonido';}else status('No se pudo activar el sonido. Revisa el volumen multimedia.');}catch(e){status('No se pudo activar el sonido.');}};
   $('retry').onclick=()=>start();
   if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(()=>{});}
   $('configForm').addEventListener('submit',e=>{void saveConfiguration(e)});
