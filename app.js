@@ -12,15 +12,19 @@ function unlockAudio(){
 function playConfirmation(ok){
  try{
   if(!audioContext||audioContext.state!=='running')return;
-  const notes=ok?[[1047,0,.16],[1568,.19,.30]]:[[330,0,.25],[220,.30,.38]];
+  // Frecuencias audibles en altavoces pequeños; señales sin solapamiento.
+  const notes=ok?[[1400,0,.23],[2100,.27,.38]]:[[700,0,.28],[480,.33,.28],[700,.66,.38]];
   const base=audioContext.currentTime+.015;
   for(const [hz,delay,duration] of notes){
    const oscillator=audioContext.createOscillator(),gain=audioContext.createGain(),at=base+delay;
-   oscillator.type=ok?'sine':'triangle';oscillator.frequency.setValueAtTime(hz,at);
-   gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(.65,at+.018);
-   gain.gain.setValueAtTime(.65,at+duration-.045);
-   gain.gain.exponentialRampToValueAtTime(.0001,at+duration);
-   oscillator.connect(gain);gain.connect(audioContext.destination);oscillator.start(at);oscillator.stop(at+duration+.02);
+   oscillator.type='square';oscillator.frequency.setValueAtTime(hz,at);
+   gain.gain.setValueAtTime(.0001,at);
+   gain.gain.linearRampToValueAtTime(.95,at+.015);
+   gain.gain.setValueAtTime(.95,at+duration-.035);
+   gain.gain.linearRampToValueAtTime(0,at+duration);
+   oscillator.connect(gain);gain.connect(audioContext.destination);
+   oscillator.start(at);oscillator.stop(at+duration+.02);
+   oscillator.onended=()=>{oscillator.disconnect();gain.disconnect();};
   }
  }catch(e){console.warn('Sonido no reproducido',e)}
 }
