@@ -59,22 +59,41 @@ function parsePayload(value){
  }
  throw Error('Código leído, pero no contiene número, nombre, área y puesto. Debe ser un QR JSON, no solo un número de barras.');
 }
-// Una presentación física del código equivale a un solo intento.
-// Se rearma después de 2 segundos sin detectar códigos, no por tiempo de registro.
-const QR_RELEASE_MS=2000;
-let visiblePayload=null,lastDetectedAt=0;
-function resetQrPresence(){visiblePayload=null;lastDetectedAt=0;}
+// Separar la pausa entre personas del bloqueo de una hora por empleado.
+const QR_PAUSE_MS=5000, QR_RELEASE_MS=2000;
+let visiblePayload=null,lastDetectedAt=0,nextScanAt=0,countdownTimer=null;
+function resetQrPresence(){
+ visiblePayload=null;lastDetectedAt=0;nextScanAt=0;
+ clearInterval(countdownTimer);countdownTimer=null;
+ updateScanTimer();
+}
+function updateScanTimer(){
+ const el=$('scanTimer');if(!el)return;
+ const remaining=Math.max(0,nextScanAt-performance.now());
+ const seconds=Math.ceil(remaining/1000);
+ el.textContent=busy?'Validando registro…':seconds?'Siguiente registro en '+seconds+' s · retira el QR':'Listo para el siguiente registro';
+ el.classList.toggle('waiting',busy||remaining>0);
+ if(!busy&&remaining<=0){clearInterval(countdownTimer);countdownTimer=null;}
+}
+function beginScanPause(){
+ nextScanAt=performance.now()+QR_PAUSE_MS;
+ clearInterval(countdownTimer);
+ countdownTimer=setInterval(updateScanTimer,100);
+ updateScanTimer();
+}
 function onQrDetected(value){
  const now=performance.now();
- const same=visiblePayload===value;
- lastDetectedAt=now;
- if(same||busy)return;
- visiblePayload=value;
+ if(value===visiblePayload){lastDetectedAt=now;return;}
+ if(busy||now<nextScanAt)return;
+ visiblePayload=value;lastDetectedAt=now;
  status('Código detectado · validando datos…');
  void record(value);
+ updateScanTimer();
 }
 function onQrNotDetected(){
- if(visiblePayload!==null&&performance.now()-lastDetectedAt>=QR_RELEASE_MS)resetQrPresence();
+ if(visiblePayload!==null&&performance.now()-lastDetectedAt>=QR_RELEASE_MS&&performance.now()>=nextScanAt&&!busy){
+  visiblePayload=null;lastDetectedAt=0;
+ }
 }
 async function record(raw){
  if(busy)return;
@@ -100,7 +119,7 @@ async function record(raw){
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
  }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
- finally{busy=false}
+ finally{busy=false;beginScanPause()}
 }
 
 function localDay(timestamp){const d=new Date(timestamp);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
