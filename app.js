@@ -191,21 +191,8 @@ async function start(){
  try{
   scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
   await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},value=>{if(!busy){status('Código detectado · validando datos…');void record(value)}},()=>{});
-  reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=false;
+  reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=true;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
-}
-async function testQrPhoto(file){
- if(!file)return;
- if(busy){status('Espera a que termine el registro actual.');return}
- await stopCamera();
- try{
-  scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE],useBarCodeDetectorIfSupported:false});
-  status('Analizando imagen del QR…');
-  const raw=await scanner.scanFile(file,false);
-  try{const emp=parsePayload(raw);message('✅ QR VÁLIDO (prueba sin registrar)\n'+emp.number+' · '+emp.name,'ok');}
-  catch(e){message('⚠ QR DETECTADO (prueba sin registrar)\n'+e.message,'bad');}
- }catch(e){message('❌ No se pudo detectar un QR en la imagen. Usa una foto nítida con el código completo.','bad')}
- finally{try{scanner?.clear()}catch(e){} await start();}
 }
 (async()=>{
  try{
@@ -213,9 +200,7 @@ async function testQrPhoto(file){
   if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
   document.addEventListener('pointerdown',unlockAudio,{passive:true});
   document.addEventListener('keydown',unlockAudio);
-  $('retry').onclick=async()=>{await stopCamera();await start();};
-  $('testQr').onclick=()=>$('qrPhoto').click();
-  $('qrPhoto').onchange=e=>{const file=e.target.files?.[0];e.target.value='';void testQrPhoto(file);};
+  $('retry').onclick=()=>start();
   if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(()=>{});}
   $('configForm').addEventListener('submit',e=>{void saveConfiguration(e)});
   $('editConfig').onclick=()=>{void showConfiguration()};
