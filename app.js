@@ -36,11 +36,11 @@ function parsePayload(value){
   const number=String(d.numeroEmpleado??d.numero_empleado??d.numero??d.number??'').trim();
   const name=String(d.nombreCompleto??d.nombre_completo??d.nombre??d.name??'').trim();
   const area=String(d.area??'').trim(),role=String(d.puesto??d.role??'').trim();
-  if(!number||!name)throw Error('El QR debe contener número de empleado y nombre completo');
+  if(!number||!name||!area||!role)throw Error('El QR debe contener número, nombre, área y puesto');
   if([number,name,area,role].some(x=>x.length>150))throw Error('Los datos del QR son demasiado largos');
   return {number,name,area,role};
  }
- throw Error('El QR debe contener número de empleado y nombre completo en formato JSON. Área y puesto son opcionales.');
+ throw Error('Código leído, pero no contiene número, nombre, área y puesto. Debe ser un QR JSON, no solo un número de barras.');
 }
 async function record(raw){
  if(busy)return;
