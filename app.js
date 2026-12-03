@@ -158,7 +158,9 @@ async function createExcel(){
  const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'']})];
  const area=(config?.area||'Area').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_').slice(0,50);
  const now=new Date(),stamp=localDay(now)+'_'+String(now.getHours()).padStart(2,'0')+'-'+String(now.getMinutes()).padStart(2,'0')+'-'+String(now.getSeconds()).padStart(2,'0');
- return {blob:zipXlsx(rows),name:'Asistencias_'+area+'_'+stamp+'.xlsx',count:records.length};
+ const csvCell=value=>{let v=String(value??'');if(/^[\s]*[=+@-]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
+ const csvBlob=new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv'});
+ return {blob:zipXlsx(rows),csvBlob,name:'Asistencias_'+area+'_'+stamp+'.xlsx',count:records.length};
 }
 function downloadFile(blob,name){
  const url=URL.createObjectURL(blob),link=document.createElement('a');
@@ -197,39 +199,32 @@ function exportExcel(share){
    status('Archivo descargado: '+name+'. Android no permite crear la carpeta automáticamente desde este navegador. Muévelo a Reportes de Accesos de Areas en Archivos.');
   }catch(e){status('Error de descarga: '+e.message)}return;
  }
- const file=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
- const target=getWhatsAppTarget();
- if(!target)return;
- const link=$('openWhatsApp');
- link.href='https://wa.me/'+target+'?text='+encodeURIComponent('Buen día, envío el reporte de comedor.');
- link.hidden=true;
- const fallback=(openNow)=>{
-  try{downloadFile(blob,name);link.hidden=false;
-   status('Excel descargado. Abre el chat y adjunta el archivo '+name+' desde Documentos.');
-   if(openNow)window.open(link.href,'_blank','noopener');
-  }catch(e){status('No se pudo descargar el reporte: '+e.message);}
- };
+ const target=whatsAppTarget;
+ if(!target){status('Configura primero el número destinatario en Configuración.');return;}
+ const xlsx=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+ const csv=new File([preparedExcel.csvBlob],name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
+ const supported=file=>{try{return typeof navigator.share==='function'&&navigator.canShare?.({files:[file]});}catch(e){return false;}};
+ const file=supported(xlsx)?xlsx:supported(csv)?csv:null;
+ if(!file){status('Este navegador no admite compartir archivos. Guarda el Excel y adjúntalo manualmente en WhatsApp al +'+target+'.');return;}
+ const format=file===xlsx?'Excel XLSX':'CSV compatible con Excel';
  try{
-  if(!navigator.share||!navigator.canShare?.({files:[file]})){fallback(true);return;}
-  navigator.share({files:[file]}).then(()=>status('Reporte entregado al sistema de compartir. '+count+' registros conservados.')).catch(err=>{
-   if(err?.name==='AbortError')status('Compartir cancelado; datos conservados.');
-   else fallback(false);
+  navigator.share({files:[file]}).then(()=>status('Archivo '+format+' entregado al menú de compartir; verifica el envío en WhatsApp.')).catch(err=>{
+   if(err?.name==='AbortError')status('Envío cancelado. Registros conservados.');
+   else status('No se pudo compartir el archivo. Guarda el Excel y adjúntalo manualmente en WhatsApp al +'+target+'.');
   });
- }catch(err){fallback(true);}
+ }catch(err){status('No se pudo compartir el archivo. Usa Guardar reporte Excel.');}
 }
-function getWhatsAppTarget(){
- const el=$('whatsNumber');let number=el.value.replace(/\D/g,'');
+let whatsAppTarget='';
+function normalizeWhatsApp(value){
+ let number=String(value||'').replace(/\D/g,'');
  if(number.length===10)number='52'+number;
- if(!/^\d{11,15}$/.test(number)){status('Captura el número de WhatsApp con código de país.');el.focus();return null;}
- try{localStorage.setItem('comedorWhatsAppTarget',number)}catch(e){}
- return number;
+ return /^\d{11,15}$/.test(number)?number:'';
 }
 function initWhatsAppTarget(){
- const el=$('whatsNumber');
  const supplied=new URLSearchParams(location.hash.slice(1)).get('whatsapp');
- try{el.value=supplied||localStorage.getItem('comedorWhatsAppTarget')||'';}catch(e){el.value=supplied||'';}
- if(supplied&&/^\d{11,15}$/.test(supplied)){try{localStorage.setItem('comedorWhatsAppTarget',supplied);}catch(e){}}
- el.addEventListener('change',()=>{getWhatsAppTarget();$('openWhatsApp').hidden=true;});
+ try{whatsAppTarget=normalizeWhatsApp(supplied||localStorage.getItem('comedorWhatsAppTarget'));}catch(e){whatsAppTarget=normalizeWhatsApp(supplied);}
+ if(supplied&&whatsAppTarget){try{localStorage.setItem('comedorWhatsAppTarget',whatsAppTarget);}catch(e){}}
+ if(supplied){try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}}
 }
 
 function eraseAllRecords(){
@@ -256,12 +251,16 @@ async function showConfiguration(){
  await stopCamera();
  $('scanPanel').hidden=true;$('configPanel').hidden=false;
  const c=(await get('config','device'))?.value||{};
- $('chiefName').value=c.chiefName||'';$('chiefNumber').value=c.chiefNumber||'';$('chiefArea').value=c.area||'';
+ $('chiefName').value=c.chiefName||'';$('chiefNumber').value=c.chiefNumber||'';$('chiefArea').value=c.area||'';$('whatsNumber').value=whatsAppTarget;
 }
 async function saveConfiguration(e){
  e.preventDefault();
  const chiefName=$('chiefName').value.trim(),chiefNumber=$('chiefNumber').value.trim(),area=$('chiefArea').value.trim();
  if(!chiefName||!chiefNumber||!area){$('configError').textContent='Los tres campos son obligatorios';return}
+ const rawTarget=$('whatsNumber').value.trim(),target=normalizeWhatsApp(rawTarget);
+ if(rawTarget&&!target){$('configError').textContent='Número de WhatsApp inválido. Usa 10 dígitos en México o el código de país.';return;}
+ try{localStorage.setItem('comedorWhatsAppTarget',target);}catch(e){$('configError').textContent='No se pudo guardar el número de WhatsApp.';return;}
+ whatsAppTarget=target;
  const old=(await get('config','device'))?.value||{};
  await save('config',{key:'device',value:{...old,id:old.id||'ANDROID',chiefName,chiefNumber,area}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
