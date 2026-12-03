@@ -239,26 +239,35 @@ const REPORT_FOLDER='Reportes de Accesos de Areas';
 const REPORT_FILE=/^Asistencias_[a-zA-Z0-9_-]{1,50}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?: \(\d+\))?\.(xlsx|csv)$/i;
 async function deleteLocalReports(){
  const note=$('reportDeleteStatus');
+ const manual='En Archivos de Android, abre Descargas y elimina solo los archivos Asistencias_ (.xlsx o .csv). No borres datos de la aplicación.';
  if(typeof window.showDirectoryPicker!=='function'){
-  note.textContent='Este navegador no permite borrar archivos del teléfono. Abre Archivos > Descargas o Reportes de Accesos de Areas y selecciona únicamente los reportes Asistencias_ (.xlsx o .csv). No borres los datos de la aplicación.';
-  return;
+  note.textContent='El navegador no permite eliminar archivos descargados. '+manual;return;
  }
  let removed=0,failed=0;
  try{
-  const dir=await window.showDirectoryPicker({mode:'readwrite'});
-  const folder=dir.name===REPORT_FOLDER?dir:await dir.getDirectoryHandle(REPORT_FOLDER,{create:false});
-  const names=[];
-  for await(const [name,handle] of folder.entries()){
-   if(handle.kind==='file'&&REPORT_FILE.test(name))names.push(name);
+  const dir=await window.showDirectoryPicker({mode:'readwrite',startIn:'downloads',id:'comedor-reportes'});
+  const folders=[dir];
+  if(dir.name!==REPORT_FOLDER){
+   try{folders.push(await dir.getDirectoryHandle(REPORT_FOLDER,{create:false}));}catch(e){if(e.name!=='NotFoundError')throw e;}
   }
-  if(!names.length){note.textContent='No se encontraron reportes de asistencia en la carpeta seleccionada.';return;}
-  if(!window.confirm('¿Eliminar exclusivamente estos '+names.length+' archivos de '+REPORT_FOLDER+'?\n\n'+names.join('\n')+'\n\nSe conservarán todas las checadas, la configuración y los demás archivos.')){note.textContent='Eliminación cancelada. No se borró ningún reporte.';return;}
-  for(const name of names){
-   try{await folder.removeEntry(name,{recursive:false});removed++;}catch(e){failed++;}
+  const reports=[];
+  for(const folder of folders){
+   for await(const [name,handle] of folder.entries()){
+    if(handle.kind==='file'&&REPORT_FILE.test(name))reports.push({folder,name,handle});
+   }
   }
-  note.textContent='Reportes eliminados: '+removed+'.'+(failed?' No eliminados: '+failed+'.':'')+' Checadas y configuración conservadas.';
+  if(!reports.length){note.textContent='No hay reportes Asistencias_ en la carpeta seleccionada. '+manual;return;}
+  if(!window.confirm('¿Estás seguro de eliminar estos '+reports.length+' reportes locales?\n\n'+reports.map(r=>r.folder.name+'/'+r.name).join('\n')+'\n\nLas checadas y la configuración NO se borrarán.')){note.textContent='Eliminación cancelada. No se borró ningún reporte.';return;}
+  for(const r of reports){
+   try{
+    const current=await r.folder.getFileHandle(r.name,{create:false});
+    if(!(await current.isSameEntry(r.handle))){failed++;continue;}
+    await r.folder.removeEntry(r.name,{recursive:false});removed++;
+   }catch(e){failed++;}
+  }
+  note.textContent='Reportes eliminados: '+removed+'. No eliminados: '+failed+'. Checadas y configuración conservadas.';
  }catch(err){
-  note.textContent=err?.name==='AbortError'?'Eliminación cancelada.':('No se pudo acceder a la carpeta de reportes: '+(err?.message||err)+'. Selecciona '+REPORT_FOLDER+' o elimínalos desde Archivos.');
+  note.textContent='No se eliminó ningún reporte: '+(err?.message||err)+'. '+manual;
  }
 }
 
