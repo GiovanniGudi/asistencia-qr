@@ -203,19 +203,24 @@ function exportExcel(share){
  const note=$('shareStatus');
  if(!target){note.textContent='Configura el número receptor antes de enviar.';void showConfiguration();return;}
  note.textContent='Destinatario: +'+target+'. Selecciónalo en WhatsApp.';
- const xlsx=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
- const csv=new File([preparedExcel.csvBlob],name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
- const supported=file=>{try{return typeof navigator.share==='function'&&navigator.canShare?.({files:[file]});}catch(e){return false;}};
- const file=supported(xlsx)?xlsx:supported(csv)?csv:null;
- if(!file){downloadFile(blob,name);note.textContent='El navegador no admite adjuntos. Excel descargado: '+name+'. En WhatsApp, adjunta el archivo desde Documentos al +'+target+'.';return;}
- const format=file===xlsx?'Excel XLSX':'CSV compatible con Excel';
+ // Chromium puede devolver canShare=true para XLSX y rechazarlo al compartir.
+ // Usar CSV real directamente; no cambiar extensiones ni simular un adjunto.
+ const file=new File([preparedExcel.csvBlob],name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
+ const fallback=()=>{
+  $('downloadShareReport').hidden=false;
+  note.textContent='El navegador rechazó el adjunto. Descarga el Excel y compártelo desde Archivos de Android al +'+target+'.';
+ };
+ $('downloadShareReport').hidden=true;
  try{
-  navigator.share({files:[file]}).then(()=>{note.textContent='Archivo '+format+' entregado al menú de compartir. Verifica el envío al +'+target+'.';}).catch(err=>{
-   if(err?.name==='AbortError')status('Envío cancelado. Registros conservados.');
-   else {note.textContent='No se pudo compartir el archivo: '+(err?.message||err)+'. Guarda el Excel y adjúntalo manualmente.';}
+  if(typeof navigator.share!=='function'||(navigator.canShare&&!navigator.canShare({files:[file]}))){fallback();return;}
+  navigator.share({files:[file]}).then(()=>{note.textContent='Reporte CSV entregado al menú de compartir. Verifica el envío al +'+target+'.';}).catch(err=>{
+   if(err?.name==='AbortError'){note.textContent='Envío cancelado. Registros conservados.';return;}
+   fallback();
+   note.textContent+=' Detalle: '+(err?.message||err);
   });
- }catch(err){note.textContent='No se pudo compartir el archivo: '+(err?.message||err)+'. Usa Guardar reporte Excel.';}
+ }catch(err){fallback();}
 }
+
 let whatsAppTarget='';
 function normalizeWhatsApp(value){
  let number=String(value||'').replace(/\D/g,'');
@@ -293,6 +298,7 @@ async function start(){
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
+  $('downloadShareReport').onclick=()=>{if(busy||!preparedExcel){$('shareStatus').textContent='Espera a que el reporte esté listo.';return;}downloadFile(preparedExcel.blob,preparedExcel.name);$('shareStatus').textContent='Excel descargado: '+preparedExcel.name+'. Abre Archivos > Descargas, mantén pulsado el reporte y selecciona Compartir > WhatsApp.';};
   initWhatsAppTarget();
   $('shareStatus').textContent=whatsAppTarget?'Destinatario configurado: +'+whatsAppTarget:'Configura el número receptor.';
   $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
