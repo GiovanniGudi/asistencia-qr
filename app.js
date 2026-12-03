@@ -59,10 +59,26 @@ function parsePayload(value){
  }
  throw Error('Código leído, pero no contiene número, nombre, área y puesto. Debe ser un QR JSON, no solo un número de barras.');
 }
+// Una presentación física del código equivale a un solo intento.
+// Se rearma después de 2 segundos sin detectar códigos, no por tiempo de registro.
+const QR_RELEASE_MS=2000;
+let visiblePayload=null,lastDetectedAt=0;
+function resetQrPresence(){visiblePayload=null;lastDetectedAt=0;}
+function onQrDetected(value){
+ const now=performance.now();
+ const same=visiblePayload===value;
+ lastDetectedAt=now;
+ if(same||busy)return;
+ visiblePayload=value;
+ status('Código detectado · validando datos…');
+ void record(value);
+}
+function onQrNotDetected(){
+ if(visiblePayload!==null&&performance.now()-lastDetectedAt>=QR_RELEASE_MS)resetQrPresence();
+}
 async function record(raw){
  if(busy)return;
  const now=Date.now();
- if(raw===previousPayload&&now-previousAt<4000)return;
  busy=true;previousPayload=raw;previousAt=now;
  try{
   const employee=parsePayload(raw);
@@ -207,13 +223,13 @@ async function saveConfiguration(e){
  $('responsibleInfo').textContent='Área: '+area+' · Responsable: '+chiefName+' ('+chiefNumber+')';
  await renderToday();await prepareExcel();await start();
 }
-async function stopCamera(){if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e)}reading=false}}
+async function stopCamera(){resetQrPresence();if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e)}reading=false}}
 async function start(){
- if(reading)return;status('Iniciando lector de QR y barras…');
+ if(reading)return;resetQrPresence();status('Iniciando lector de QR y barras…');
  if(!window.Html5Qrcode){status('Error: no cargó el lector de cámara. Se requiere internet para la primera instalación.');message('❌ LECTOR NO DISPONIBLE','bad');$('retry').hidden=false;return}
  try{
   scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
-  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},value=>{if(!busy){status('Código detectado · validando datos…');void record(value)}},()=>{});
+  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},onQrDetected,onQrNotDetected);
   reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=true;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
 }
