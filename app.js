@@ -2,7 +2,8 @@
 const $=id=>document.getElementById(id);
 const DB_NAME='asistencia-qr-v1';
 let db,scanner,reading=false,busy=false,previousPayload='',previousAt=0,feedbackTimer=0;
-let preparedExcel=null;
+let preparedExcel=null,reportRevision=0,reportTask=null,reportExpiry=null;
+function invalidateReport(){reportRevision++;preparedExcel=null;clearTimeout(reportExpiry);$('shareWhatsApp').textContent='Enviar por WhatsApp';}
 let audioContext=null;
 function unlockAudio(){
  try{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;
@@ -46,6 +47,13 @@ function openDB(){return new Promise((resolve,reject)=>{const q=indexedDB.open(D
 function readAll(store){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),r=t.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function get(store,key){return new Promise((resolve,reject)=>{const r=db.transaction(store,'readonly').objectStore(store).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function save(store,value){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value);t.oncomplete=resolve;t.onerror=()=>reject(t.error)})}
+function latestEmployeeRecord(number){
+ return new Promise((resolve,reject)=>{
+  let latest;const tx=db.transaction('records','readonly'),q=tx.objectStore('records').openCursor();
+  q.onsuccess=()=>{const c=q.result;if(!c){resolve(latest);return;}const r=c.value;if(String(r.number)===number&&(!latest||r.timestamp>latest.timestamp))latest=r;c.continue();};
+  q.onerror=()=>reject(q.error);tx.onabort=()=>reject(tx.error||Error('Consulta cancelada'));
+ });
+}
 function parsePayload(value){
  const raw=String(value||'').trim();if(!raw)throw Error('QR vacío');
  if(raw.startsWith('{')){
@@ -78,7 +86,7 @@ function updateScanTimer(){
 function beginScanPause(){
  nextScanAt=performance.now()+QR_PAUSE_MS;
  clearInterval(countdownTimer);
- countdownTimer=setInterval(updateScanTimer,100);
+ countdownTimer=setInterval(updateScanTimer,250);
  updateScanTimer();
 }
 function onQrDetected(value){
@@ -101,8 +109,7 @@ async function record(raw){
  busy=true;previousPayload=raw;previousAt=now;
  try{
   const employee=parsePayload(raw);
-  const records=await readAll('records');
-  const prior=records.filter(r=>String(r.number)===employee.number).sort((a,b)=>b.timestamp-a.timestamp)[0];
+  const prior=await latestEmployeeRecord(employee.number);
   if(prior&&now-prior.timestamp<60*60*1000){
    const nextAt=Number(prior.timestamp)+60*60*1000;
    const minutes=Math.max(1,Math.ceil((nextAt-now)/60000));
@@ -115,7 +122,7 @@ async function record(raw){
   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
   const dt=new Date(now);
   const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
-  await save('records',row);preparedExcel=null;await renderToday();await prepareExcel();
+  await save('records',row);invalidateReport();appendToday(row);
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
  }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
@@ -124,9 +131,17 @@ async function record(raw){
 
 function localDay(timestamp){const d=new Date(timestamp);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function safe(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+let todayRenderedDay='';
+function entryHTML(r){return '<div class="entry"><b>'+safe(r.name)+'</b> · '+safe(r.number)+'<br><span>'+safe(r.movement)+' · '+new Date(r.timestamp).toLocaleTimeString('es-MX')+' · ✓ Guardado localmente</span></div>';}
+function appendToday(row){
+ const day=localDay(Date.now()),list=$('todayList');
+ if(todayRenderedDay!==day){todayRenderedDay=day;list.textContent='';}
+ if(!list.querySelector('.entry'))list.textContent='';
+ list.insertAdjacentHTML('afterbegin',entryHTML(row));
+}
 async function renderToday(){
  const day=localDay(Date.now()),records=(await readAll('records')).filter(r=>localDay(r.timestamp)===day).sort((a,b)=>b.timestamp-a.timestamp);
- $('todayList').innerHTML=records.length?records.map(r=>'<div class="entry"><b>'+safe(r.name)+'</b> · '+safe(r.number)+'<br><span>'+safe(r.movement)+' · '+new Date(r.timestamp).toLocaleTimeString('es-MX')+' · ✓ Guardado localmente'+'</span></div>').join(''):'Sin registros todavía';
+ todayRenderedDay=day;$('todayList').innerHTML=records.length?records.map(entryHTML).join(''):'Sin registros todavía';
 }
 function xml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'')}
 function zipXlsx(rows){
@@ -140,7 +155,7 @@ function zipXlsx(rows){
  // ZIP sin compresión: XLSX Office Open XML sin dependencias externas, disponible offline.
  const encoder=new TextEncoder(),chunks=[],directory=[];let offset=0;
  const u16=x=>[x&255,(x>>>8)&255],u32=x=>[x&255,(x>>>8)&255,(x>>>16)&255,(x>>>24)&255];
- const add=a=>{chunks.push(new Uint8Array(a));offset+=a.length};
+ const add=a=>{chunks.push(a instanceof Uint8Array?a:new Uint8Array(a));offset+=a.length};
  const crcTable=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0});
  function crc(bytes){let c=0xffffffff;for(let b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0}
  for(const [path,content] of Object.entries(files)){
@@ -152,24 +167,33 @@ function zipXlsx(rows){
  add([...u32(0x06054b50),...u16(0),...u16(0),...u16(directory.length),...u16(directory.length),...u32(dirSize),...u32(dirStart),...u16(0)]);
  return new Blob(chunks,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
-async function createExcel(){
+async function createExcel(format='xlsx'){
  const records=(await readAll('records')).sort((a,b)=>a.timestamp-b.timestamp),config=(await get('config','device'))?.value;
  const headers=['Número de empleado','Nombre completo','Área del empleado (QR)','Puesto (QR)','Fecha','Hora','Movimiento','Área de registro (equipo)','Jefe directo','Número de empleado del jefe'];
  const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'']})];
  const area=(config?.area||'Area').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_').slice(0,50);
  const now=new Date(),stamp=localDay(now)+'_'+String(now.getHours()).padStart(2,'0')+'-'+String(now.getMinutes()).padStart(2,'0')+'-'+String(now.getSeconds()).padStart(2,'0');
  const csvCell=value=>{let v=String(value??'');if(/^[\s]*[=+@-]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
- const csvBlob=new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv'});
- return {blob:zipXlsx(rows),csvBlob,name:'Asistencias_'+area+'_'+stamp+'.xlsx',count:records.length};
+ const csvBlob=format==='csv'?new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv'}):null;
+ return {format,blob:format==='xlsx'?zipXlsx(rows):null,csvBlob,name:'Asistencias_'+area+'_'+stamp+'.xlsx',count:records.length};
 }
 function downloadFile(blob,name){
  const url=URL.createObjectURL(blob),link=document.createElement('a');
  link.href=url;link.download=name;document.body.appendChild(link);link.click();link.remove();
  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
-async function prepareExcel(){
- try{preparedExcel=await createExcel();return true}
- catch(err){preparedExcel=null;status('Error preparando Excel: '+err.message);return false}
+async function prepareExcel(format){
+ if(reportTask){await reportTask;return null;}
+ const revision=reportRevision;
+ reportTask=createExcel(format);
+ try{const report=await reportTask;if(revision!==reportRevision)return null;return report;}
+ catch(err){status('Error preparando reporte: '+err.message);return null;}
+ finally{reportTask=null;}
+}
+async function downloadReport(){
+ if(busy||reportTask){status('Espera a que termine la operación actual.');return;}
+ const report=await prepareExcel('xlsx');if(!report)return;
+ downloadFile(report.blob,report.name);$('shareStatus').textContent='Excel descargado: '+report.name;
 }
 async function saveReportToFolder(dir){
  const latest=await createExcel();
@@ -180,45 +204,33 @@ async function saveReportToFolder(dir){
  status('Archivo guardado en Reportes de Accesos de Areas: '+latest.name);
 }
 function exportExcel(share){
- // El diálogo del sistema necesita activación directa del toque.
- if(!preparedExcel){status('Preparando Excel. Pulsa de nuevo.');void prepareExcel();return}
- const {blob,name,count}=preparedExcel;
+ if(busy||reportTask){status('Espera a que termine la operación actual.');return;}
  if(!share){
   if(typeof window.showDirectoryPicker==='function'){
-   // El selector debe abrirse durante el gesto del usuario.
-   window.showDirectoryPicker({mode:'readwrite'}).then(dir=>saveReportToFolder(dir)).catch(err=>{
-    if(err?.name==='AbortError')status('Guardado cancelado. Los registros permanecen en el teléfono.');
-    else status('No se pudo crear la carpeta: '+err.message+'. Usa la descarga normal si el navegador no permite carpetas.');
-   });
-   return;
+   window.showDirectoryPicker({mode:'readwrite'}).then(dir=>saveReportToFolder(dir)).catch(err=>status('Guardado no completado: '+err.message));return;
   }
-  try{
-   // Android Chrome normalmente no permite crear subcarpetas desde una PWA.
-   // Conservar el Excel normal, sin afirmar que se creó una carpeta.
-   downloadFile(blob,name);
-   status('Archivo descargado: '+name+'. Android no permite crear la carpeta automáticamente desde este navegador. Muévelo a Reportes de Accesos de Areas en Archivos.');
-  }catch(e){status('Error de descarga: '+e.message)}return;
+  void downloadReport();return;
  }
- const target=whatsAppTarget;
- const note=$('shareStatus');
- if(!target){note.textContent='Configura el número receptor antes de enviar.';void showConfiguration();return;}
- note.textContent='Destinatario: +'+target+'. Selecciónalo en WhatsApp.';
- // Chromium puede devolver canShare=true para XLSX y rechazarlo al compartir.
- // Usar CSV real directamente; no cambiar extensiones ni simular un adjunto.
- const file=new File([preparedExcel.csvBlob],name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
- const fallback=()=>{
-  $('downloadShareReport').hidden=false;
-  note.textContent='El navegador rechazó el adjunto. Descarga el Excel y compártelo desde Archivos de Android al +'+target+'.';
- };
+ const target=whatsAppTarget,note=$('shareStatus');
+ if(!target){void showConfiguration();return;}
+ if(!preparedExcel||preparedExcel.format!=='csv'){
+  note.textContent='Preparando reporte…';
+  void prepareExcel('csv').then(report=>{
+   if(!report){note.textContent='El reporte cambió o no pudo prepararse. Intenta nuevamente.';return;}
+   preparedExcel=report;$('shareWhatsApp').textContent='Compartir reporte preparado';
+   note.textContent='Reporte listo. Pulsa nuevamente para compartir al +'+target+'.';
+   clearTimeout(reportExpiry);reportExpiry=setTimeout(invalidateReport,60000);
+  });return;
+ }
+ const report=preparedExcel;
+ const file=new File([report.csvBlob],report.name.replace(/\.xlsx$/i,'.csv'),{type:'text/csv'});
+ const fallback=()=>{$('downloadShareReport').hidden=false;note.textContent='No se pudo compartir. Descarga Excel y adjúntalo desde Archivos al +'+target+'.';};
  $('downloadShareReport').hidden=true;
  try{
   if(typeof navigator.share!=='function'||(navigator.canShare&&!navigator.canShare({files:[file]}))){fallback();return;}
-  navigator.share({files:[file]}).then(()=>{note.textContent='Reporte CSV entregado al menú de compartir. Verifica el envío al +'+target+'.';}).catch(err=>{
-   if(err?.name==='AbortError'){note.textContent='Envío cancelado. Registros conservados.';return;}
-   fallback();
-   note.textContent+=' Detalle: '+(err?.message||err);
-  });
+  navigator.share({files:[file]}).then(()=>note.textContent='Reporte entregado al menú de compartir. Verifica el envío.').catch(err=>{if(err.name==='AbortError')note.textContent='Envío cancelado.';else fallback();});
  }catch(err){fallback();}
+ finally{invalidateReport();}
 }
 
 let whatsAppTarget='';
@@ -285,8 +297,8 @@ async function clearCurrentRecords(){
  if(!ok)return;
  try{
   await eraseAllRecords();
-  previousPayload='';previousAt=0;preparedExcel=null;
-  await renderToday();await prepareExcel();
+  previousPayload='';previousAt=0;invalidateReport();
+  await renderToday();
   status('Registros eliminados correctamente. Puedes escanear nuevas asistencias.');
   message('✅ Registros borrados. Configuración conservada.','ok');
  }catch(err){status('No se pudieron borrar los registros: '+(err?.message||err))}
@@ -310,16 +322,18 @@ async function saveConfiguration(e){
  await save('config',{key:'device',value:{...old,id:old.id||'ANDROID',chiefName,chiefNumber,area}});
  $('configError').textContent='';$('configPanel').hidden=true;$('scanPanel').hidden=false;
  $('responsibleInfo').textContent='Área: '+area+' · Responsable: '+chiefName+' ('+chiefNumber+')';
- await renderToday();await prepareExcel();await start();
+ invalidateReport();await renderToday();await start();
 }
-async function stopCamera(){resetQrPresence();if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e)}reading=false}}
+let cameraTransition=Promise.resolve();
+async function stopCamera(){resetQrPresence();if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e);const video=$('reader').querySelector('video');video?.srcObject?.getTracks().forEach(t=>t.stop());scanner=null;}reading=false}}
+function recoverCamera(){cameraTransition=cameraTransition.catch(()=>{}).then(async()=>{if(document.hidden||$('scanPanel').hidden)return;await stopCamera();await start();});return cameraTransition;}
 async function start(){
  if(reading)return;resetQrPresence();status('Iniciando lector de QR y barras…');
  if(!window.Html5Qrcode){status('Error: no cargó el lector de cámara. Se requiere internet para la primera instalación.');message('❌ LECTOR NO DISPONIBLE','bad');$('retry').hidden=false;return}
  try{
   scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
   await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},onQrDetected,onQrNotDetected);
-  reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=true;
+  reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=false;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
 }
 (async()=>{
@@ -329,22 +343,22 @@ async function start(){
   document.addEventListener('pointerdown',unlockAudio,{passive:true});
   document.addEventListener('keydown',unlockAudio);
   $('enableSound').onclick=async()=>{unlockAudio();try{if(audioContext?.state!=='running')await audioContext?.resume();if(audioContext?.state==='running'){playConfirmation(true);$('enableSound').textContent='Probar sonido';}else status('No se pudo activar el sonido. Revisa el volumen multimedia.');}catch(e){status('No se pudo activar el sonido.');}};
-  $('retry').onclick=()=>start();
+  $('retry').onclick=()=>{void recoverCamera()};
   if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(()=>{});}
   $('configForm').addEventListener('submit',e=>{void saveConfiguration(e)});
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
   $('deleteLocalReports').onclick=()=>{void deleteLocalReports()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
-  $('downloadShareReport').onclick=()=>{if(busy||!preparedExcel){$('shareStatus').textContent='Espera a que el reporte esté listo.';return;}downloadFile(preparedExcel.blob,preparedExcel.name);$('shareStatus').textContent='Excel descargado: '+preparedExcel.name+'. Abre Archivos > Descargas, mantén pulsado el reporte y selecciona Compartir > WhatsApp.';};
+  $('downloadShareReport').onclick=()=>{void downloadReport()};
   initWhatsAppTarget();
   $('shareStatus').textContent=whatsAppTarget?'Destinatario configurado: +'+whatsAppTarget:'Configura el número receptor.';
   $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
 
-  await renderToday();await prepareExcel();
+  await renderToday();
   const c=(await get('config','device'))?.value;
   if(!c?.chiefName||!c?.chiefNumber||!c?.area)await showConfiguration();
   else{$('responsibleInfo').textContent='Área: '+c.area+' · Responsable: '+c.chiefName+' ('+c.chiefNumber+')';await start()}
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void renderToday()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('scanPanel').hidden){cameraTransition=cameraTransition.catch(()=>{}).then(async()=>{if(document.hidden||$('scanPanel').hidden)return;const v=$('reader').querySelector('video');if(!reading||!v||v.paused||!v.srcObject?.getVideoTracks().some(t=>t.readyState==='live')){await stopCamera();await start();}});}});
  }catch(e){status('No se pudo abrir el almacenamiento local');message('❌ '+e.message,'bad')}
 })();
