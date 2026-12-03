@@ -115,7 +115,7 @@ async function record(raw){
   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
   const dt=new Date(now);
   const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
-  await save('records',row);await renderToday();void prepareExcel();
+  await save('records',row);preparedExcel=null;await renderToday();await prepareExcel();
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
  }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
@@ -198,11 +198,11 @@ function exportExcel(share){
   }catch(e){status('Error de descarga: '+e.message)}return;
  }
  const file=new File([blob],name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
- if(!navigator.share||!navigator.canShare?.({files:[file]})){status('Android no permite adjuntar archivos desde esta página. No se abrió WhatsApp sin el Excel.');return}
+ if(!navigator.share||!navigator.canShare?.({files:[file]})){try{downloadFile(blob,name);status('Excel descargado. Abre WhatsApp, elige el contacto y adjunta el archivo desde Documentos.');}catch(e){status('No se pudo compartir ni descargar el Excel: '+e.message);}return}
  try{
-  Promise.resolve(navigator.share({files:[file]})).then(()=>status('Compartir completado. '+count+' registros conservados.')).catch(err=>{
+  Promise.resolve(navigator.share({files:[file]})).then(()=>status('Reporte entregado al sistema de compartir. '+count+' registros conservados.')).catch(err=>{
    if(err?.name==='AbortError')status('Compartir cancelado; datos conservados.');
-   else status('Android bloqueó el archivo adjunto ('+(err?.message||err)+'). No se abrirá WhatsApp sin el Excel.');
+   else {try{downloadFile(blob,name);status('No se pudo compartir directamente. Excel descargado; adjúntalo en WhatsApp desde Documentos.');}catch(e){status('No se pudo compartir el Excel: '+(err?.message||err));}}
   });
  }catch(err){status('Android no permitió adjuntar el Excel: '+(err?.message||err))}
 }
@@ -265,6 +265,7 @@ async function start(){
   $('editConfig').onclick=()=>{void showConfiguration()};
   $('clearRecords').onclick=()=>{void clearCurrentRecords()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
+  $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
 
   await renderToday();await prepareExcel();
   const c=(await get('config','device'))?.value;
