@@ -68,7 +68,13 @@ async function record(raw){
   const employee=parsePayload(raw);
   const records=await readAll('records');
   const prior=records.filter(r=>String(r.number)===employee.number).sort((a,b)=>b.timestamp-a.timestamp)[0];
-  if(prior&&now-prior.timestamp<8000){message('⚠ YA REGISTRADO\n'+employee.name+'\nEvita pasar el QR nuevamente.','bad');status('Lectura repetida; sin nuevo registro');playConfirmation(false);return}
+  if(prior&&now-prior.timestamp<60*60*1000){
+   const nextAt=Number(prior.timestamp)+60*60*1000;
+   const minutes=Math.max(1,Math.ceil((nextAt-now)/60000));
+   const nextTime=new Date(nextAt).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+   message('⚠ YA REGISTRADO\n'+employee.name+'\nDisponible nuevamente a las '+nextTime+'\nEspera '+minutes+' min.','bad');
+   status('Registro bloqueado: mínimo 1 hora entre registros del mismo empleado');playConfirmation(false);return;
+  }
   const device=(await get('config','device'))?.value;
   if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Falta configurar el responsable y el área');
   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
