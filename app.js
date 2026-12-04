@@ -55,17 +55,30 @@ function latestEmployeeRecord(number){
  });
 }
 function parsePayload(value){
- const raw=String(value||'').trim();if(!raw)throw Error('QR vacío');
- if(raw.startsWith('{')){
-  let d;try{d=JSON.parse(raw)}catch{throw Error('Contenido QR no válido')}
-  const number=String(d.numeroEmpleado??d.numero_empleado??d.numero??d.number??'').trim();
-  const name=String(d.nombreCompleto??d.nombre_completo??d.nombre??d.name??'').trim();
-  const area=String(d.area??'').trim(),role=String(d.puesto??d.role??'').trim();
-  if(!number||!name||!area||!role)throw Error('El QR debe contener número, nombre, área y puesto');
-  if([number,name,area,role].some(x=>x.length>150))throw Error('Los datos del QR son demasiado largos');
-  return {number,name,area,role};
+ if(typeof value!=='string'||!value.trim())throw Error('Código QR vacío');
+ let data;
+ try{data=JSON.parse(value.trim())}
+ catch{throw Error('El código QR no contiene un JSON válido')}
+ if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Formato QR incorrecto: se requieren los datos del empleado');
+ function field(keys,requiredName){
+  for(const key of keys){
+   const v=data[key];
+   if(v===undefined||v===null)continue;
+   if(typeof v!=='string'&&typeof v!=='number')throw Error('Dato inválido: '+key);
+   if(typeof v==='number'&&!Number.isSafeInteger(v))throw Error('Número de empleado inválido');
+   const result=String(v).trim();
+   if(result)return result;
+  }
+  if(requiredName)throw Error('Falta '+requiredName+' en el QR');
+  return '';
  }
- throw Error('Código leído, pero no contiene número, nombre, área y puesto. Debe ser un QR JSON, no solo un número de barras.');
+ const number=field(['numeroEmpleado','numero_empleado','numero','number'],'el número de empleado');
+ const name=field(['nombreCompleto','nombre_completo','nombre','name'],'el nombre completo');
+ const area=field(['area'],'')||'SIN AREA';
+ const role=field(['puesto','role'],'')||'SIN PUESTO';
+ if([number,name,area,role].some(s=>s.length>150))throw Error('Los datos del QR son demasiado largos');
+ if(/[\u0000-\u001f\u007f]/.test(number+name))throw Error('Datos inválidos en el QR');
+ return {number,name,area,role};
 }
 // Separar la pausa entre personas del bloqueo de una hora por empleado.
 const QR_PAUSE_MS=5000, QR_RELEASE_MS=2000;
