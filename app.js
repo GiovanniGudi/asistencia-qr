@@ -76,9 +76,21 @@ function parsePayload(value){
  const name=field(['nombreCompleto','nombre_completo','nombre','name'],'el nombre completo');
  const area=field(['area'],'')||'SIN AREA';
  const role=field(['puesto','role'],'')||'SIN PUESTO';
- if([number,name,area,role].some(s=>s.length>150))throw Error('Los datos del QR son demasiado largos');
+ // CURP y NSS son opcionales; nunca deben impedir el registro de un empleado identificado.
+ const optional=keys=>{
+  for(const key of keys){
+   const value=data[key];
+   if(typeof value==='string'||(typeof value==='number'&&Number.isSafeInteger(value))){
+    const text=String(value).trim();if(text)return text;
+   }
+  }
+  return '';
+ };
+ const curp=optional(['curp','CURP']);
+ const nss=optional(['nss','NSS','numeroSeguroSocial','numeroSeguridadSocial']);
+ if([number,name,area,role,curp,nss].some(s=>s.length>150))throw Error('Los datos del QR son demasiado largos');
  if(/[\u0000-\u001f\u007f]/.test(number+name))throw Error('Datos inválidos en el QR');
- return {number,name,area,role};
+ return {number,name,area,role,curp,nss};
 }
 // Separar la pausa entre personas del bloqueo de una hora por empleado.
 const QR_PAUSE_MS=5000, QR_RELEASE_MS=2000;
@@ -134,7 +146,7 @@ async function record(raw){
   if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Falta configurar el responsable y el área');
   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
   const dt=new Date(now);
-  const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
+  const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,curp:employee.curp,nss:employee.nss,qrPayload:raw,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
   await save('records',row);invalidateReport();appendToday(row);
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
@@ -182,8 +194,8 @@ function zipXlsx(rows){
 }
 async function createExcel(format='xlsx'){
  const records=(await readAll('records')).sort((a,b)=>a.timestamp-b.timestamp),config=(await get('config','device'))?.value;
- const headers=['Número de empleado','Nombre completo','Área del empleado (QR)','Puesto (QR)','Fecha','Hora','Movimiento','Área de registro (equipo)','Jefe directo','Número de empleado del jefe'];
- const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'']})];
+ const headers=['Número de empleado','Nombre completo','CURP','NSS','Área del empleado (QR)','Puesto (QR)','Fecha','Hora','Movimiento','Área de registro (equipo)','Jefe directo','Número de empleado del jefe'];
+ const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.curp||'',r.nss||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'']})];
  const area=(config?.area||'Area').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_').slice(0,50);
  const now=new Date(),stamp=localDay(now)+'_'+String(now.getHours()).padStart(2,'0')+'-'+String(now.getMinutes()).padStart(2,'0')+'-'+String(now.getSeconds()).padStart(2,'0');
  const csvCell=value=>{let v=String(value??'');if(/^[\s]*[=+@-]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
