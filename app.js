@@ -128,19 +128,16 @@ function beginScanPause(){
 }
 function onQrDetected(value){
  const now=performance.now();
- if(value===visiblePayload){lastDetectedAt=now;return;}
- if(busy||now<nextScanAt)return;
- if(!selectedMeal()){if($('status').textContent!=='Selecciona Desayuno, Comida o Cena antes de registrar.')status('Selecciona Desayuno, Comida o Cena antes de registrar.');return;}
+ if(busy)return;
+ if(!selectedMeal()){status('QR detectado. Selecciona Desayuno, Comida o Cena.');return;}
+ if(value===visiblePayload&&now-lastDetectedAt<QR_RELEASE_MS){lastDetectedAt=now;return;}
+ if(now<nextScanAt)return;
  visiblePayload=value;lastDetectedAt=now;
- status('Código detectado · validando datos…');
+ status('QR detectado · validando datos…');
  void record(value);
  updateScanTimer();
 }
-function onQrNotDetected(){
- if(visiblePayload!==null&&performance.now()-lastDetectedAt>=QR_RELEASE_MS&&performance.now()>=nextScanAt&&!busy){
-  visiblePayload=null;lastDetectedAt=0;
- }
-}
+function onQrNotDetected(){}
 async function record(raw){
  if(busy)return;
  const meal=selectedMeal();if(!meal){status('Selecciona el tipo de servicio.');return;}
@@ -164,7 +161,7 @@ async function record(raw){
   await save('records',row);invalidateReport();appendToday(row);
   message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+meal+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
- }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
+ }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('QR detectado pero no registrado: '+err.message);playConfirmation(false)}
  finally{busy=false;$('mealType').disabled=false;beginScanPause()}
 }
 
