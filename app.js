@@ -1,6 +1,18 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const DB_NAME='asistencia-qr-v1';
+const MEALS=['DESAYUNO','COMIDA','CENA'];
+function mealLabel(value){return MEALS.includes(value)?value:'SIN CLASIFICAR';}
+function selectedMeal(){const v=$('mealType').value;return MEALS.includes(v)?v:'';}
+function initMealSelector(){
+ const el=$('mealType');
+ // Seleccionar explícitamente el servicio en cada apertura, sin asumir un horario.
+ el.value='';
+ el.addEventListener('change',()=>{
+  status(selectedMeal()?'Servicio seleccionado: '+selectedMeal():'Selecciona el tipo de servicio');
+  if(!busy)resetQrPresence();
+ });
+}
 let db,scanner,reading=false,busy=false,previousPayload='',previousAt=0,feedbackTimer=0;
 let preparedExcel=null,reportRevision=0,reportTask=null,reportExpiry=null;
 function invalidateReport(){reportRevision++;preparedExcel=null;clearTimeout(reportExpiry);$('shareWhatsApp').textContent='Enviar por WhatsApp';}
@@ -118,6 +130,7 @@ function onQrDetected(value){
  const now=performance.now();
  if(value===visiblePayload){lastDetectedAt=now;return;}
  if(busy||now<nextScanAt)return;
+ if(!selectedMeal()){status('Selecciona Desayuno, Comida o Cena antes de registrar.');return;}
  visiblePayload=value;lastDetectedAt=now;
  status('Código detectado · validando datos…');
  void record(value);
@@ -130,8 +143,9 @@ function onQrNotDetected(){
 }
 async function record(raw){
  if(busy)return;
+ const meal=selectedMeal();if(!meal){status('Selecciona el tipo de servicio.');return;}
  const now=Date.now();
- busy=true;previousPayload=raw;previousAt=now;
+ busy=true;$('mealType').disabled=true;previousPayload=raw;previousAt=now;
  try{
   const employee=parsePayload(raw);
   const prior=await latestEmployeeRecord(employee.number);
@@ -146,18 +160,18 @@ async function record(raw){
   if(!device?.chiefName||!device?.chiefNumber||!device?.area)throw Error('Falta configurar el responsable y el área');
   const movement=!prior||prior.movement==='SALIDA'?'ENTRADA':'SALIDA';
   const dt=new Date(now);
-  const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,curp:employee.curp,nss:employee.nss,qrPayload:raw,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
+  const row={id:crypto.randomUUID(),timestamp:now,iso:dt.toISOString(),localTime:dt.toLocaleString('es-MX'),number:employee.number,name:employee.name,administrativeArea:employee.area,role:employee.role,curp:employee.curp,nss:employee.nss,qrPayload:raw,mealType:meal,deviceId:device.id||'ANDROID',physicalArea:device.area,chiefName:device.chiefName,chiefNumber:device.chiefNumber,movement,sync:'LOCAL'};
   await save('records',row);invalidateReport();appendToday(row);
-  message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+movement+'\n'+row.localTime,'ok');
+  message('✅ REGISTRO CORRECTO\n'+employee.name+'\n'+employee.number+' · '+meal+' · '+movement+'\n'+row.localTime,'ok');
   status('Guardado en este teléfono');playConfirmation(true);showScanSuccess();
  }catch(err){message('❌ NO REGISTRADO\n'+err.message,'bad');status('Presenta un QR válido');playConfirmation(false)}
- finally{busy=false;beginScanPause()}
+ finally{busy=false;$('mealType').disabled=false;beginScanPause()}
 }
 
 function localDay(timestamp){const d=new Date(timestamp);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function safe(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 let todayRenderedDay='';
-function entryHTML(r){return '<div class="entry"><b>'+safe(r.name)+'</b> · '+safe(r.number)+'<br><span>'+safe(r.movement)+' · '+new Date(r.timestamp).toLocaleTimeString('es-MX')+' · ✓ Guardado localmente</span></div>';}
+function entryHTML(r){return '<div class="entry"><b>'+safe(r.name)+'</b> · '+safe(r.number)+'<br><span>'+safe(mealLabel(r.mealType))+' · '+safe(r.movement)+' · '+new Date(r.timestamp).toLocaleTimeString('es-MX')+' · ✓ Guardado localmente</span></div>';}
 function appendToday(row){
  const day=localDay(Date.now()),list=$('todayList');
  if(todayRenderedDay!==day){todayRenderedDay=day;list.textContent='';}
@@ -194,8 +208,8 @@ function zipXlsx(rows){
 }
 async function createExcel(format='xlsx'){
  const records=(await readAll('records')).sort((a,b)=>a.timestamp-b.timestamp),config=(await get('config','device'))?.value;
- const headers=['Número de empleado','Nombre completo','CURP','NSS','Área del empleado (QR)','Puesto (QR)','Fecha','Hora','Movimiento','Área de registro (equipo)','Jefe directo','Número de empleado del jefe'];
- const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.curp||'',r.nss||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'']})];
+ const headers=['Número de empleado','Nombre completo','CURP','NSS','Área del empleado (QR)','Puesto (QR)','Fecha','Hora','Movimiento','Área de registro (equipo)','Jefe directo','Número de empleado del jefe','Tipo de servicio'];
+ const rows=[headers,...records.map(r=>{const date=new Date(r.timestamp),d=String(date.getDate()).padStart(2,'0'),m=String(date.getMonth()+1).padStart(2,'0');return [r.number,r.name||'',r.curp||'',r.nss||'',r.administrativeArea||'',r.role||'',d+'/'+m+'/'+date.getFullYear(),date.toLocaleTimeString('es-MX',{hour12:false}),r.movement||'',r.physicalArea||config?.area||'',r.chiefName||config?.chiefName||'',r.chiefNumber||config?.chiefNumber||'',mealLabel(r.mealType)]})];
  const area=(config?.area||'Area').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9_-]+/g,'_').slice(0,50);
  const now=new Date(),stamp=localDay(now)+'_'+String(now.getHours()).padStart(2,'0')+'-'+String(now.getMinutes()).padStart(2,'0')+'-'+String(now.getSeconds()).padStart(2,'0');
  const csvCell=value=>{let v=String(value??'');if(/^[\s]*[=+@-]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
@@ -376,6 +390,7 @@ async function start(){
   $('deleteLocalReports').onclick=()=>{void deleteLocalReports()};
   $('downloadXlsx').onclick=()=>{void exportExcel(false)};
   $('downloadShareReport').onclick=()=>{void downloadReport()};
+  initMealSelector();
   initWhatsAppTarget();
   $('shareStatus').textContent=whatsAppTarget?'Destinatario configurado: +'+whatsAppTarget:'Configura el número receptor.';
   $('shareWhatsApp').onclick=()=>{if(busy){status('Espera a que termine el registro actual.');return}exportExcel(true);};
