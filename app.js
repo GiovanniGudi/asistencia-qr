@@ -7,11 +7,13 @@ function selectedMeal(){const v=$('mealType').value;return MEALS.includes(v)?v:'
 function initMealSelector(){
  const el=$('mealType');
  // Seleccionar explícitamente el servicio en cada apertura, sin asumir un horario.
- el.value='';
+ try{const saved=localStorage.getItem('comedorMealType');el.value=MEALS.includes(saved)?saved:'';}catch(e){el.value='';}
  el.addEventListener('change',()=>{
+  try{localStorage.setItem('comedorMealType',selectedMeal());}catch(e){}
   status(selectedMeal()?'Servicio seleccionado: '+selectedMeal():'Selecciona el tipo de servicio');
-  if(!busy)resetQrPresence();
+  updateScanTimer();
  });
+ updateScanTimer();
 }
 let db,scanner,reading=false,busy=false,previousPayload='',previousAt=0,feedbackTimer=0;
 let preparedExcel=null,reportRevision=0,reportTask=null,reportExpiry=null;
@@ -59,12 +61,10 @@ function openDB(){return new Promise((resolve,reject)=>{const q=indexedDB.open(D
 function readAll(store){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),r=t.objectStore(store).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function get(store,key){return new Promise((resolve,reject)=>{const r=db.transaction(store,'readonly').objectStore(store).get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
 function save(store,value){return new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value);t.oncomplete=resolve;t.onerror=()=>reject(t.error)})}
-function latestEmployeeRecord(number){
- return new Promise((resolve,reject)=>{
-  let latest;const tx=db.transaction('records','readonly'),q=tx.objectStore('records').openCursor();
-  q.onsuccess=()=>{const c=q.result;if(!c){resolve(latest);return;}const r=c.value;if(String(r.number)===number&&(!latest||r.timestamp>latest.timestamp))latest=r;c.continue();};
-  q.onerror=()=>reject(q.error);tx.onabort=()=>reject(tx.error||Error('Consulta cancelada'));
- });
+async function latestEmployeeRecord(number){
+ const records=await readAll('records');let latest;
+ for(const r of records){if(String(r.number)===number&&(!latest||r.timestamp>latest.timestamp))latest=r;}
+ return latest;
 }
 function parsePayload(value){
  if(typeof value!=='string'||!value.trim())throw Error('Código QR vacío');
@@ -116,8 +116,8 @@ function updateScanTimer(){
  const el=$('scanTimer');if(!el)return;
  const remaining=Math.max(0,nextScanAt-performance.now());
  const seconds=Math.ceil(remaining/1000);
- el.textContent=busy?'Validando registro…':seconds?'Siguiente registro en '+seconds+' s · retira el QR':'Listo para el siguiente registro';
- el.classList.toggle('waiting',busy||remaining>0);
+ el.textContent=busy?'Validando registro…':seconds?'Siguiente registro en '+seconds+' s · retira el QR':!selectedMeal()?'Selecciona Desayuno, Comida o Cena':'Listo para el siguiente registro';
+ el.classList.toggle('waiting',busy||remaining>0||!selectedMeal());
  if(!busy&&remaining<=0){clearInterval(countdownTimer);countdownTimer=null;}
 }
 function beginScanPause(){
@@ -130,7 +130,7 @@ function onQrDetected(value){
  const now=performance.now();
  if(value===visiblePayload){lastDetectedAt=now;return;}
  if(busy||now<nextScanAt)return;
- if(!selectedMeal()){status('Selecciona Desayuno, Comida o Cena antes de registrar.');return;}
+ if(!selectedMeal()){if($('status').textContent!=='Selecciona Desayuno, Comida o Cena antes de registrar.')status('Selecciona Desayuno, Comida o Cena antes de registrar.');return;}
  visiblePayload=value;lastDetectedAt=now;
  status('Código detectado · validando datos…');
  void record(value);
@@ -372,7 +372,7 @@ async function start(){
  try{
   scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
   await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},onQrDetected,onQrNotDetected);
-  reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=false;
+  reading=true;status(selectedMeal()?'Cámara activa · acerca el código QR':'Selecciona Desayuno, Comida o Cena antes de registrar.');updateScanTimer();$('retry').hidden=false;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
 }
 (async()=>{
