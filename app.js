@@ -174,10 +174,12 @@ function appendToday(row){
  if(todayRenderedDay!==day){todayRenderedDay=day;list.textContent='';}
  if(!list.querySelector('.entry'))list.textContent='';
  list.insertAdjacentHTML('afterbegin',entryHTML(row));
+ $('todayCount').textContent=list.children.length;
 }
 async function renderToday(){
  const day=localDay(Date.now()),records=(await readAll('records')).filter(r=>localDay(r.timestamp)===day).sort((a,b)=>b.timestamp-a.timestamp);
  todayRenderedDay=day;$('todayList').innerHTML=records.length?records.map(entryHTML).join(''):'Sin registros todavía';
+ $('todayCount').textContent=records.length;
 }
 function xml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'')}
 function zipXlsx(rows){
