@@ -127,17 +127,17 @@ function beginScanPause(){
  updateScanTimer();
 }
 function onQrDetected(value){
- const now=performance.now();
  if(busy)return;
  if(!selectedMeal()){status('QR detectado. Selecciona Desayuno, Comida o Cena.');return;}
- if(value===visiblePayload&&now-lastDetectedAt<QR_RELEASE_MS){lastDetectedAt=now;return;}
- if(now<nextScanAt)return;
- visiblePayload=value;lastDetectedAt=now;
- status('QR detectado · validando datos…');
+ if(performance.now()<nextScanAt)return;
+ if(value===visiblePayload&&performance.now()-lastDetectedAt<QR_RELEASE_MS){lastDetectedAt=performance.now();return;}
+ visiblePayload=value;lastDetectedAt=performance.now();
+ status('Código detectado · validando datos…');
  void record(value);
- updateScanTimer();
 }
-function onQrNotDetected(){}
+function onQrNotDetected(){
+ if(!busy&&performance.now()-lastDetectedAt>=QR_RELEASE_MS)visiblePayload=null;
+}
 async function record(raw){
  if(busy)return;
  const meal=selectedMeal();if(!meal){status('Selecciona el tipo de servicio.');return;}
@@ -363,13 +363,13 @@ async function saveConfiguration(e){
  invalidateReport();await renderToday();await start();
 }
 let cameraTransition=Promise.resolve();
-async function stopCamera(){resetQrPresence();if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e);const video=$('reader').querySelector('video');video?.srcObject?.getTracks().forEach(t=>t.stop());scanner=null;}reading=false}}
+async function stopCamera(){resetQrPresence();if(scanner&&reading){try{await scanner.stop()}catch(e){console.warn(e);const video=$('reader').querySelector('video');video?.srcObject?.getTracks().forEach(t=>t.stop());}try{scanner.clear()}catch(e){console.warn(e)}$('reader').replaceChildren();scanner=null;reading=false}}
 function recoverCamera(){cameraTransition=cameraTransition.catch(()=>{}).then(async()=>{if(document.hidden||$('scanPanel').hidden)return;await stopCamera();await start();});return cameraTransition;}
 async function start(){
  if(reading)return;resetQrPresence();status('Iniciando lector de QR y barras…');
  if(!window.Html5Qrcode){status('Error: no cargó el lector de cámara. Se requiere internet para la primera instalación.');message('❌ LECTOR NO DISPONIBLE','bad');$('retry').hidden=false;return}
  try{
-  scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
+  scanner=new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
   await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},onQrDetected,onQrNotDetected);
   reading=true;status(selectedMeal()?'Cámara activa · acerca el código QR':'Selecciona Desayuno, Comida o Cena antes de registrar.');updateScanTimer();$('retry').hidden=false;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
