@@ -127,11 +127,10 @@ function beginScanPause(){
  updateScanTimer();
 }
 function onQrDetected(value){
- if(busy)return;
+ const now=performance.now();
+ if(value===visiblePayload&&now-lastDetectedAt<QR_RELEASE_MS){lastDetectedAt=now;return;}
+ if(busy||now<nextScanAt)return;
  if(!selectedMeal()){status('QR detectado. Selecciona Desayuno, Comida o Cena.');return;}
- if(performance.now()<nextScanAt)return;
- if(value===visiblePayload&&performance.now()-lastDetectedAt<QR_RELEASE_MS){lastDetectedAt=performance.now();return;}
- visiblePayload=value;lastDetectedAt=performance.now();
  status('Código detectado · validando datos…');
  void record(value);
 }
@@ -372,8 +371,8 @@ async function start(){
  if(reading)return;status('Iniciando lector de QR y barras…');
  if(!window.Html5Qrcode){status('Error: no cargó el lector de cámara. Se requiere internet para la primera instalación.');message('❌ LECTOR NO DISPONIBLE','bad');$('retry').hidden=false;return}
  try{
-  scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:false});
-  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},value=>{if(!busy){status('Código detectado · validando datos…');void record(value)}},()=>{});
+  scanner=scanner||new Html5Qrcode('reader',{verbose:false,formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE,Html5QrcodeSupportedFormats.CODE_128,Html5QrcodeSupportedFormats.CODE_39,Html5QrcodeSupportedFormats.EAN_13,Html5QrcodeSupportedFormats.EAN_8,Html5QrcodeSupportedFormats.UPC_A,Html5QrcodeSupportedFormats.PDF_417],useBarCodeDetectorIfSupported:true});
+  await scanner.start({facingMode:'environment'},{fps:12,aspectRatio:1.3333,disableFlip:false},onQrDetected,onQrNotDetected);
   reading=true;status('Cámara activa · acerca el código QR');$('retry').hidden=false;
  }catch(e){status('No se pudo activar la cámara: '+(e?.message||e));message('❌ ERROR DE CÁMARA\n'+(e?.message||e),'bad');$('retry').hidden=false}
 }
